@@ -131,6 +131,16 @@ pub struct MacroTable {
     pub workpiece_start: Option<Macro>,
     #[serde(default)]
     pub workpiece_end: Option<Macro>,
+    /// Per-span overrides for the `layer_start` trigger, keyed by the
+    /// UID of the `LayerStart` marker. A present entry replaces
+    /// `layer_start` for that span; `null` suppresses it.
+    #[serde(default)]
+    pub layer_start_by_uid: HashMap<String, Option<Macro>>,
+    /// Per-span overrides for the `layer_end` trigger, keyed by the
+    /// UID of the `LayerEnd` marker. A present entry replaces
+    /// `layer_end` for that span; `null` suppresses it.
+    #[serde(default)]
+    pub layer_end_by_uid: HashMap<String, Option<Macro>>,
     /// All macros by name, for `@include(name)` resolution within macro
     /// bodies. This is the union of the four named triggers above plus
     /// any additional user-defined macros that may be referenced via

@@ -941,15 +941,16 @@ impl<'a> GcodeEncoder<'a> {
                 }
             }
             CommandType::LayerStart => {
+                let ctx = self.ctx;
                 let uid = ops_layer_uid(ops, idx);
-                if let Some(uid) = uid {
+                if let Some(uid) = &uid {
                     // Update path_vars with layer-specific variables
-                    if let Some(vars) = self.ctx.layer_path_vars.get(&uid) {
+                    if let Some(vars) = ctx.layer_path_vars.get(uid) {
                         self.path_vars.extend(
                             vars.iter().map(|(k, v)| (k.clone(), v.clone())),
                         );
                     }
-                    if let Some(wcs) = self.ctx.layer_wcs.get(&uid) {
+                    if let Some(wcs) = ctx.layer_wcs.get(uid) {
                         let dialect = self.dialect;
                         if dialect.inject_wcs_after_preamble
                             && Some(wcs.as_str()) != self.active_wcs.as_deref()
@@ -961,10 +962,22 @@ impl<'a> GcodeEncoder<'a> {
                         }
                     }
                 }
-                self.emit_macros(self.ctx.macros.layer_start.as_ref());
+                let macro_block = macro_for_span(
+                    ctx.macros.layer_start.as_ref(),
+                    &ctx.macros.layer_start_by_uid,
+                    uid.as_deref(),
+                );
+                self.emit_macros(macro_block);
             }
             CommandType::LayerEnd => {
-                self.emit_macros(self.ctx.macros.layer_end.as_ref());
+                let ctx = self.ctx;
+                let uid = ops_layer_end_uid(ops, idx);
+                let macro_block = macro_for_span(
+                    ctx.macros.layer_end.as_ref(),
+                    &ctx.macros.layer_end_by_uid,
+                    uid.as_deref(),
+                );
+                self.emit_macros(macro_block);
             }
             CommandType::WorkpieceStart => {
                 let uid = ops_workpiece_uid(ops, idx);
@@ -1171,6 +1184,33 @@ fn ops_layer_uid(ops: &Ops, idx: usize) -> Option<String> {
         return Some(uid.to_string());
     }
     None
+}
+
+fn ops_layer_end_uid(ops: &Ops, idx: usize) -> Option<String> {
+    let node = &ops.commands[idx];
+    if let crate::ops::types::OpCategory::Marker(
+        crate::ops::types::MarkerCmd::LayerEnd(uid),
+    ) = &node.category
+    {
+        return Some(uid.to_string());
+    }
+    None
+}
+
+/// Selects the macro for a LayerStart/LayerEnd span.
+///
+/// A per-uid override wins, even when it is `None` (which suppresses
+/// the trigger for that span). Without an override the default macro
+/// applies.
+fn macro_for_span<'a>(
+    default: Option<&'a Macro>,
+    overrides: &'a HashMap<String, Option<Macro>>,
+    uid: Option<&str>,
+) -> Option<&'a Macro> {
+    match uid.and_then(|uid| overrides.get(uid)) {
+        Some(overridden) => overridden.as_ref(),
+        None => default,
+    }
 }
 
 fn ops_workpiece_uid(ops: &Ops, idx: usize) -> Option<String> {
