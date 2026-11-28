@@ -919,6 +919,110 @@ def test_macro_path_vars():
     assert "; machine=MyLaser" in text
 
 
+def _two_span_ops() -> Ops:
+    ops = Ops()
+    ops.job_start()
+    ops.set_power(1.0)
+    ops.set_feed_rate(1000)
+    ops.layer_start("L1")
+    ops.move_to(0.0, 0.0, 0.0)
+    ops.line_to(10.0, 0.0, 0.0)
+    ops.layer_end("L1")
+    ops.layer_start("L2")
+    ops.move_to(0.0, 10.0, 0.0)
+    ops.line_to(10.0, 10.0, 0.0)
+    ops.layer_end("L2")
+    ops.job_end()
+    return ops
+
+
+def test_layer_start_macro_by_uid():
+    macros = {
+        "layer_start": {
+            "name": "default",
+            "code": ["; default start"],
+            "enabled": True,
+        },
+        "layer_start_by_uid": {
+            "L1": {
+                "name": "one",
+                "code": ["; L1 start"],
+                "enabled": True,
+            },
+            "L2": None,
+        },
+        "all_macros": {},
+    }
+    text = _text(_encode(_two_span_ops(), ctx=_ctx(macros=macros)))
+    assert text.count("; L1 start") == 1
+    assert "; default start" not in text
+
+
+def test_layer_start_macro_by_uid_falls_back():
+    macros = {
+        "layer_start": {
+            "name": "default",
+            "code": ["; default start"],
+            "enabled": True,
+        },
+        "layer_start_by_uid": {
+            "OTHER": {
+                "name": "other",
+                "code": ["; other start"],
+                "enabled": True,
+            },
+        },
+        "all_macros": {},
+    }
+    text = _text(_encode(_two_span_ops(), ctx=_ctx(macros=macros)))
+    assert text.count("; default start") == 2
+    assert "; other start" not in text
+
+
+def test_layer_start_macro_by_uid_disabled_suppresses_default():
+    macros = {
+        "layer_start": {
+            "name": "default",
+            "code": ["; default start"],
+            "enabled": True,
+        },
+        "layer_start_by_uid": {
+            "L1": {
+                "name": "off",
+                "code": ["; should not appear"],
+                "enabled": False,
+            },
+            "L2": None,
+        },
+        "all_macros": {},
+    }
+    text = _text(_encode(_two_span_ops(), ctx=_ctx(macros=macros)))
+    assert "; should not appear" not in text
+    assert "; default start" not in text
+
+
+def test_layer_end_macro_by_uid():
+    macros = {
+        "layer_end": {
+            "name": "default",
+            "code": ["; default end"],
+            "enabled": True,
+        },
+        "layer_end_by_uid": {
+            "L1": {
+                "name": "one",
+                "code": ["; L1 end"],
+                "enabled": True,
+            },
+            "L2": None,
+        },
+        "all_macros": {},
+    }
+    text = _text(_encode(_two_span_ops(), ctx=_ctx(macros=macros)))
+    assert text.count("; L1 end") == 1
+    assert "; default end" not in text
+
+
 # ── Preamble path vars ──────────────────────────────────────────
 
 
