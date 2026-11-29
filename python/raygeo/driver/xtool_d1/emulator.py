@@ -48,8 +48,14 @@ class XtoolEmulator:
         homing_duration=None,
         job_duration=None,
         speed_factor=DEFAULT_SPEED_FACTOR,
+        keep_http_open=False,
     ):
         self.machine_type = machine_type
+        # Real firmware ignores `Connection: close` and leaves the
+        # socket open for the next request, so the driver must not
+        # wait for EOF to see a complete response.  Tests opt into
+        # that behavior here.
+        self.keep_http_open = keep_http_open
         self.homing_duration = (
             homing_duration
             if homing_duration is not None
@@ -148,6 +154,11 @@ class XtoolEmulator:
             )
             writer.write(payload)
             await writer.drain()
+            if self.keep_http_open:
+                # Hold the socket open for a follow-up request, as
+                # keep-alive firmware does; the client completes the
+                # response on its framing, not on EOF.
+                await reader.read()
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:
