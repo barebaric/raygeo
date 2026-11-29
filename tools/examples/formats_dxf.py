@@ -3,6 +3,7 @@
 import math
 
 import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
 
 from raygeo.formats.dxf.reader import read
 from raygeo.formats.dxf.writer import write
@@ -34,7 +35,7 @@ def _arc_points(radius, start_deg, end_deg, center=(0.0, 0.0)):
     ]
 
 
-def _minimal_dxf(entities):
+def _minimal_dxf(entities, styles=None, blocks=None):
     """Wrap entity definitions in a minimal R12 DXF document."""
     lines = [
         "0",
@@ -48,6 +49,24 @@ def _minimal_dxf(entities):
         "0",
         "ENDSEC",
     ]
+    if styles:
+        lines += ["0", "SECTION", "2", "TABLES"]
+        lines += ["0", "TABLE", "2", "STYLE", "70", str(len(styles))]
+        for name, font, height, width, oblique in styles:
+            lines += ["0", "STYLE", "2", name, "70", "0"]
+            lines += ["40", str(height), "41", str(width), "50", str(oblique)]
+            lines += ["3", font]
+        lines += ["0", "ENDTAB", "0", "ENDSEC"]
+    if blocks:
+        lines += ["0", "SECTION", "2", "BLOCKS"]
+        for name, contents in blocks:
+            lines += ["0", "BLOCK", "2", name, "10", "0", "20", "0", "30", "0"]
+            for kind, layer, values in contents:
+                lines += ["0", kind, "8", layer]
+                for code, value in values:
+                    lines += [str(code), str(value)]
+            lines += ["0", "ENDBLK"]
+        lines += ["0", "ENDSEC"]
     lines += ["0", "SECTION", "2", "ENTITIES"]
     for kind, layer, values in entities:
         lines += ["0", kind, "8", layer]
@@ -178,7 +197,7 @@ def generate_shapes():
 
     min_x, min_y, max_x, max_y = output.bounds
     ax.add_patch(
-        plt.Rectangle(
+        Rectangle(
             (min_x, min_y),
             max_x - min_x,
             max_y - min_y,
@@ -268,12 +287,84 @@ def generate_arc_accuracy():
     return fig
 
 
+def generate_text():
+    """Read TEXT and MTEXT, including styled and block-inserted text."""
+    document = _minimal_dxf(
+        [
+            (
+                "TEXT",
+                "labels",
+                [(10, 30), (20, 30), (40, 10), (1, "Rayforge"), (50, 0)],
+            ),
+            (
+                "TEXT",
+                "labels",
+                [
+                    (10, 45),
+                    (20, 45),
+                    (40, 6),
+                    (1, "DXF text"),
+                    (50, 20),
+                    (7, "WIDE"),
+                ],
+            ),
+            (
+                "MTEXT",
+                "notes",
+                [(10, 10), (20, 65), (40, 1.08), (1, r"\H8;FB-minus")],
+            ),
+            (
+                "INSERT",
+                "block text",
+                [(2, "LABEL"), (10, 65), (20, 15), (50, 15)],
+            ),
+        ],
+        styles=[("WIDE", "arial.ttf", 0.0, 1.5, 15.0)],
+        blocks=[
+            (
+                "LABEL",
+                [
+                    (
+                        "MTEXT",
+                        "block text",
+                        [(10, 0), (20, 0), (40, 6), (1, "BLOCK")],
+                    )
+                ],
+            )
+        ],
+    )
+    output = read(document)
+
+    fig, ax = plt.subplots(figsize=(10, 7))
+    colors = {
+        "labels": "steelblue",
+        "notes": "tomato",
+        "block text": "forestgreen",
+    }
+    for name, geometry in output.layers:
+        color = colors.get(name, "gray")
+        plot_geometry(ax, geometry, color=color, linewidth=2)
+        ax.plot([], [], color=color, label=f"Layer {name}")
+
+    ax.set_aspect("equal")
+    ax.grid(True, alpha=0.3)
+    ax.set_title("TEXT and MTEXT are read as glyph outlines", fontsize=13)
+    ax.legend(fontsize=10, loc="lower left")
+    fig.tight_layout()
+    return fig
+
+
 __docs_target__ = ["raygeo.formats.dxf.md"]
 __images__ = [
     {
         "heading": None,
         "caption": "Lines, arcs, circles and bulges grouped by layer",
         "function": generate_shapes,
+    },
+    {
+        "heading": None,
+        "caption": "TEXT and MTEXT, including styled and block-inserted text",
+        "function": generate_text,
     },
     {
         "heading": None,

@@ -61,6 +61,9 @@ pub fn append_shape(geo: &mut Geometry, shape: &Shape) {
             append_polyline(geo, vertices, *closed)
         }
         Shape::Spline { segments } => append_beziers(geo, segments),
+        Shape::Text(geometry) => {
+            geo.extend(geometry);
+        }
     }
 }
 
@@ -305,6 +308,7 @@ pub fn shape_to_beziers(shape: &Shape) -> Vec<[DVec3; 4]> {
         Shape::Line { start, end } => vec![[*start, *start, *end, *end]],
         Shape::Point(_) => Vec::new(),
         Shape::Polyline { .. } => Vec::new(),
+        Shape::Text(_) => Vec::new(),
     }
 }
 

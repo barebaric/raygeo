@@ -12,7 +12,10 @@ from conftest import (
     ends,
     insert,
     line,
+    mtext,
     rectangle,
+    style,
+    text,
     types,
 )
 
@@ -206,12 +209,94 @@ class TestEntities:
 
         assert output.issues == []
 
-    def test_text_is_reported(self):
+    def test_text_is_converted_to_outlines(self):
         output = read(
-            document([("TEXT", "0", [(10, 0), (20, 0), (40, 5), (1, "Hi")])])
+            document([text(10, 20, "Hi", height=10.0, layer="NOTES")])
         )
 
-        assert any("TEXT" in issue for issue in output.issues)
+        assert output.issues == []
+        assert [name for name, _ in output.layers] == ["NOTES"]
+        geometry = output.layers[0][1]
+        assert not geometry.is_empty()
+        min_x, min_y, _max_x, max_y = geometry.rect()
+        assert min_x == pytest.approx(10.0, abs=0.5)
+        assert min_y == pytest.approx(20.0, abs=0.5)
+        assert max_y - min_y == pytest.approx(10.5, abs=1.0)
+
+    def test_text_height_comes_from_the_style(self):
+        output = read(
+            document(
+                [text(0, 0, "H", height=0.0, style_name="BLOCK")],
+                styles=[style("BLOCK", height=5.0)],
+            )
+        )
+
+        _x, min_y, _max_x, max_y = output.layers[0][1].rect()
+        assert max_y - min_y == pytest.approx(5.0, abs=0.6)
+
+    def test_text_width_factor_scales_the_outlines(self):
+        narrow = read(
+            document(
+                [text(0, 0, "H", height=10.0, style_name="BLOCK")],
+                styles=[style("BLOCK", width=1.0)],
+            )
+        ).layers[0][1]
+        wide = read(
+            document(
+                [text(0, 0, "H", height=10.0, style_name="BLOCK")],
+                styles=[style("BLOCK", width=2.0)],
+            )
+        ).layers[0][1]
+
+        narrow_width = narrow.rect()[2] - narrow.rect()[0]
+        wide_width = wide.rect()[2] - wide.rect()[0]
+        assert wide_width == pytest.approx(2 * narrow_width, rel=0.05)
+
+    def test_text_follows_rotation(self):
+        horizontal = read(document([text(0, 0, "H", height=10.0)])).layers[0][
+            1
+        ]
+        vertical = read(
+            document([text(0, 0, "H", height=10.0, rotation=90.0)])
+        ).layers[0][1]
+
+        h_min_x, h_min_y, h_max_x, h_max_y = horizontal.rect()
+        v_min_x, v_min_y, v_max_x, v_max_y = vertical.rect()
+        assert v_max_x - v_min_x == pytest.approx(h_max_y - h_min_y, rel=0.1)
+        assert v_max_y - v_min_y == pytest.approx(h_max_x - h_min_x, rel=0.1)
+
+    def test_mtext_inline_height_overrides_the_entity_height(self):
+        output = read(document([mtext(0, 0, r"\H4;FB-minus", height=1.08)]))
+
+        assert output.issues == []
+        geometry = output.layers[0][1]
+        assert not geometry.is_empty()
+        _x, min_y, _max_x, max_y = geometry.rect()
+        assert max_y - min_y == pytest.approx(4.2, abs=1.0)
+
+    def test_text_inside_a_block_is_transformed(self):
+        output = read(
+            block_document(
+                [("PART", (0, 0), [text(0, 0, "Hi", height=5.0)])],
+                [insert("PART", 100, 50, rotation=90)],
+            )
+        )
+
+        min_x, min_y, max_x, max_y = output.layers[0][1].rect()
+        assert max_x == pytest.approx(100.0, abs=1.0)
+        assert min_x == pytest.approx(95.0, abs=1.0)
+        assert min_y == pytest.approx(50.0, abs=1.0)
+        assert max_y - min_y > 5.0
+
+    def test_unsupported_entity_inside_a_block_is_reported(self):
+        output = read(
+            block_document(
+                [("PART", (0, 0), [("OLYMPIC", "0", [(10, 0)])])],
+                [insert("PART", 0, 0)],
+            )
+        )
+
+        assert any("OLYMPIC" in issue for issue in output.issues)
 
 
 class TestLayers:
@@ -514,6 +599,21 @@ class TestInsertStructure:
             (20.0, 0.0, 0.0),
             (30.0, 0.0, 0.0),
         ]
+
+    def test_text_is_part_of_the_insert_structure(self):
+        text = block_document(
+            [("PART", (0, 0), [mtext(0, 0, "Hi", height=5.0)])],
+            [insert("PART", 100, 50, layer="NOTES")],
+        )
+
+        entry = read_with_inserts(text).inserts[0]
+
+        assert [name for name, _ in entry.layers] == ["NOTES"]
+        geometry = entry.layers[0][1]
+        assert not geometry.is_empty()
+        min_x, _min_y, _max_x, max_y = geometry.rect()
+        assert min_x == pytest.approx(100.0, abs=1.0)
+        assert max_y == pytest.approx(50.0, abs=1.0)
 
     def test_entry_layer_inherits_insert_layer(self):
         text = block_document(

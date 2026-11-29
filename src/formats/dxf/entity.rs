@@ -9,6 +9,7 @@
 use glam::{DMat4, DVec3};
 
 use crate::formats::dxf::ocs::Ocs;
+use crate::geo::geometry::Geometry;
 use crate::geo::types::Point;
 
 /// How an arc or circle winds in its own plane.
@@ -93,6 +94,8 @@ pub enum Shape {
         /// `(start, control1, control2, end)`.
         segments: Vec<[DVec3; 4]>,
     },
+    /// Text glyph outlines, already in world coordinates.
+    Text(Geometry),
 }
 
 /// One polyline vertex.
