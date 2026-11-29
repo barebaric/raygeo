@@ -3,12 +3,28 @@ title: raygeo.ops.assembly.contour
 sidebar_label: raygeo.ops.assembly.contour
 ---
 
+## ContourSelection
+
+Selects which source contour classes the contour assembler emits.
+
+The values combine with bitwise operators, for example
+`ContourSelection.OUTERMOST | ContourSelection.NESTED`. `ALL` selects every class and is the
+default.
+
+### `value`
+
+```python
+value: int
+```
+
+The raw bit value of the selection.
+
 ## ContourSpec
 
 Parameters for the `contour` assembler.
 
 Construct with
-`ContourSpec(offset_mm, cut_side, overcut, cut_order, remove_inner, arc_tolerance, allow_arcs, supports_curves)`.
+`ContourSpec(offset_mm, cut_side, overcut, cut_order, remove_inner, arc_tolerance, allow_arcs, supports_curves, operates_on)`.
 Wrap in an **~raygeo.ops.assembly.Assembler** instance to drive the `Assembler` trait.
 
 ### `allow_arcs`
@@ -51,6 +67,14 @@ offset_mm: float
 
 Total path offset distance in mm.
 
+### `operates_on`
+
+```python
+operates_on: ContourSelection
+```
+
+Selected contour classes.
+
 ### `overcut`
 
 ```python
@@ -65,7 +89,7 @@ Distance to extend closed contours past their start point (mm).
 remove_inner: bool
 ```
 
-Remove inner (hole) contours.
+Deprecated: prefer `operates_on`. Remove inner (hole) contours.
 
 ### `supports_curves`
 
@@ -90,26 +114,29 @@ contour(
     arc_tolerance: float = 0,
     allow_arcs: bool = True,
     supports_curves: bool = False,
+    operates_on: ContourSelection = ContourSelection.ALL,
 ) -> ops.assembly.AssemblyResult
 ```
 
 Trace contours from the part geometry.
 
 Extracts the vector geometry from *part*, computes the total offset from offset / cut-side, applies
-it with winding-order normalisation and offset fallback, orders inner/outer contours, applies
-overcut, optionally fits arcs and curves, and returns the result as an **AssemblyResult**.
+it with winding-order normalisation and offset fallback, selects the requested contour classes,
+orders inner/outer contours, applies overcut, optionally fits arcs and curves, and returns the
+result as an **AssemblyResult**.
 
 **Raises:** `ValueError` — If the part has no geometry.
 
-| Parameter         | Type                          | Description                                                                    |
-| ----------------- | ----------------------------- | ------------------------------------------------------------------------------ |
-| `part`            | `ops.part.Part`               | The part whose geometry defines the contours.                                  |
-| `offset_mm`       | `float = 0`                   | Total path offset distance in mm (default 0.0).                                |
-| `cut_side`        | `str = 'centerline'`          | `"centerline"`, `"outside"`, or `"inside"` (default `"centerline"`).           |
-| `overcut`         | `float = 0`                   | Distance to extend closed contours past their start point (mm, default 0.0).   |
-| `cut_order`       | `str = 'inside_outside'`      | `"inside_outside"` or `"outside_inside"` (default `"inside_outside"`).         |
-| `remove_inner`    | `bool = False`                | Remove inner (hole) contours (default False).                                  |
-| `arc_tolerance`   | `float = 0`                   | Curve fitting tolerance in mm; when > 0 arcs/beziers are fitted (default 0.0). |
-| `allow_arcs`      | `bool = True`                 | Fit arcs when arc_tolerance > 0 (default True).                                |
-| `supports_curves` | `bool = False`                | Keep Bézier curves when arc_tolerance > 0 (default False).                     |
-| _Returns_         | `ops.assembly.AssemblyResult` | An **AssemblyResult** with the contour path.                                   |
+| Parameter         | Type                                      | Description                                                                    |
+| ----------------- | ----------------------------------------- | ------------------------------------------------------------------------------ |
+| `part`            | `ops.part.Part`                           | The part whose geometry defines the contours.                                  |
+| `offset_mm`       | `float = 0`                               | Total path offset distance in mm (default 0.0).                                |
+| `cut_side`        | `str = 'centerline'`                      | `"centerline"`, `"outside"`, or `"inside"` (default `"centerline"`).           |
+| `overcut`         | `float = 0`                               | Distance to extend closed contours past their start point (mm, default 0.0).   |
+| `cut_order`       | `str = 'inside_outside'`                  | `"inside_outside"` or `"outside_inside"` (default `"inside_outside"`).         |
+| `remove_inner`    | `bool = False`                            | Deprecated; use *operates_on*. Remove inner (hole) contours (default False).   |
+| `arc_tolerance`   | `float = 0`                               | Curve fitting tolerance in mm; when > 0 arcs/beziers are fitted (default 0.0). |
+| `allow_arcs`      | `bool = True`                             | Fit arcs when arc_tolerance > 0 (default True).                                |
+| `supports_curves` | `bool = False`                            | Keep Bézier curves when arc_tolerance > 0 (default False).                     |
+| `operates_on`     | `ContourSelection = ContourSelection.ALL` | Selected contour classes (default `ContourSelection.ALL`).                     |
+| _Returns_         | `ops.assembly.AssemblyResult`             | An **AssemblyResult** with the contour path.                                   |

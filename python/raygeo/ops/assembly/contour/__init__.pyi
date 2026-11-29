@@ -5,9 +5,61 @@ import builtins
 import raygeo
 import typing
 __all__ = [
+    "ContourSelection",
     "ContourSpec",
     "contour",
 ]
+
+@typing.final
+class ContourSelection:
+    r"""
+    Selects which source contour classes the contour assembler emits.
+    
+    The values combine with bitwise operators, for example
+    ``ContourSelection.OUTERMOST | ContourSelection.NESTED``.
+    ``ALL`` selects every class and is the default.
+    """
+    OUTERMOST: ContourSelection = ContourSelection.OUTERMOST
+    NESTED: ContourSelection = ContourSelection.NESTED
+    OPEN: ContourSelection = ContourSelection.OPEN
+    ALL: ContourSelection = ContourSelection.ALL
+    @property
+    def value(self) -> builtins.int:
+        r"""
+        The raw bit value of the selection.
+        """
+    def __eq__(self, other: builtins.object, /) -> builtins.bool: ...
+    def __hash__(self) -> builtins.int: ...
+    def __or__(self, other: ContourSelection) -> ContourSelection:
+        r"""
+        Combine two selections with bitwise OR.
+        """
+    def __and__(self, other: ContourSelection) -> ContourSelection:
+        r"""
+        Intersect two selections with bitwise AND.
+        """
+    def __xor__(self, other: ContourSelection) -> ContourSelection:
+        r"""
+        Compute the symmetric difference of two selections.
+        """
+    def __invert__(self) -> ContourSelection:
+        r"""
+        Invert the selection within the known contour classes.
+        """
+    def __contains__(self, other: ContourSelection) -> builtins.bool:
+        r"""
+        Check whether this selection contains every class in *other*.
+        """
+    def __bool__(self) -> builtins.bool:
+        r"""
+        Check whether at least one contour class is selected.
+        """
+    def __repr__(self) -> builtins.str:
+        r"""
+        Return a string representation like
+        ``ContourSelection.OUTERMOST|NESTED``.
+        """
+    def __str__(self) -> builtins.str: ...
 
 @typing.final
 class ContourSpec:
@@ -16,7 +68,7 @@ class ContourSpec:
     
     Construct with ``ContourSpec(offset_mm, cut_side,
     overcut, cut_order, remove_inner, arc_tolerance, allow_arcs,
-    supports_curves)``. Wrap in an
+    supports_curves, operates_on)``. Wrap in an
     :class:`~raygeo.ops.assembly.Assembler` instance to drive the
     `Assembler` trait.
     """
@@ -43,7 +95,7 @@ class ContourSpec:
     @property
     def remove_inner(self) -> builtins.bool:
         r"""
-        Remove inner (hole) contours.
+        Deprecated: prefer ``operates_on``. Remove inner (hole) contours.
         """
     @property
     def arc_tolerance(self) -> builtins.float:
@@ -60,19 +112,24 @@ class ContourSpec:
         r"""
         Keep Bézier curves when arc_tolerance > 0.
         """
+    @property
+    def operates_on(self) -> ContourSelection:
+        r"""
+        Selected contour classes.
+        """
     def __eq__(self, other: builtins.object, /) -> builtins.bool: ...
-    def __new__(cls, offset_mm: builtins.float = 0.0, cut_side: builtins.str = 'centerline', overcut: builtins.float = 0.0, cut_order: builtins.str = 'inside_outside', remove_inner: builtins.bool = False, arc_tolerance: builtins.float = 0.0, allow_arcs: builtins.bool = True, supports_curves: builtins.bool = False) -> ContourSpec: ...
+    def __new__(cls, offset_mm: builtins.float = 0.0, cut_side: builtins.str = 'centerline', overcut: builtins.float = 0.0, cut_order: builtins.str = 'inside_outside', remove_inner: builtins.bool = False, arc_tolerance: builtins.float = 0.0, allow_arcs: builtins.bool = True, supports_curves: builtins.bool = False, operates_on: ContourSelection = ContourSelection.ALL) -> ContourSpec: ...
 
-def contour(part: raygeo.ops.part.Part, offset_mm: float = 0, cut_side: str = 'centerline', overcut: float = 0, cut_order: str = 'inside_outside', remove_inner: bool = False, arc_tolerance: float = 0, allow_arcs: bool = True, supports_curves: bool = False) -> raygeo.ops.assembly.AssemblyResult:
+def contour(part: raygeo.ops.part.Part, offset_mm: float = 0, cut_side: str = 'centerline', overcut: float = 0, cut_order: str = 'inside_outside', remove_inner: bool = False, arc_tolerance: float = 0, allow_arcs: bool = True, supports_curves: bool = False, operates_on: ContourSelection = ContourSelection.ALL) -> raygeo.ops.assembly.AssemblyResult:
     r"""
     Trace contours from the part geometry.
     
     Extracts the vector geometry from *part*, computes the total
     offset from offset / cut-side, applies it with
-    winding-order normalisation and offset fallback, orders
-    inner/outer contours, applies overcut, optionally fits arcs
-    and curves, and returns the result as an
-    :class:`AssemblyResult`.
+    winding-order normalisation and offset fallback, selects the
+    requested contour classes, orders inner/outer contours,
+    applies overcut, optionally fits arcs and curves, and returns
+    the result as an :class:`AssemblyResult`.
     
     :param part: The part whose geometry defines the contours.
     :param offset_mm: Total path offset distance in mm
@@ -83,12 +140,15 @@ def contour(part: raygeo.ops.part.Part, offset_mm: float = 0, cut_side: str = 'c
         start point (mm, default 0.0).
     :param cut_order: ``"inside_outside"`` or ``"outside_inside"``
         (default ``"inside_outside"``).
-    :param remove_inner: Remove inner (hole) contours (default False).
+    :param remove_inner: Deprecated; use *operates_on*. Remove
+        inner (hole) contours (default False).
     :param arc_tolerance: Curve fitting tolerance in mm; when > 0
         arcs/beziers are fitted (default 0.0).
     :param allow_arcs: Fit arcs when arc_tolerance > 0 (default True).
     :param supports_curves: Keep Bézier curves when arc_tolerance > 0
         (default False).
+    :param operates_on: Selected contour classes (default
+        ``ContourSelection.ALL``).
     :returns: An :class:`AssemblyResult` with the contour path.
     :raises ValueError: If the part has no geometry.
     """
