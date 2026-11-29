@@ -98,6 +98,7 @@ jobs:
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-pip
             mingw-w64-ucrt-x86_64-python-maturin
             mingw-w64-ucrt-x86_64-rust
 
@@ -107,7 +108,9 @@ jobs:
       - name: Build wheel
         env:
           PYO3_USE_RAW_DYLIB: "0"
-        run: maturin build --release --out dist
+        run: |
+          export _PYTHON_HOST_PLATFORM="$(python -c 'import sysconfig; print(sysconfig.get_platform())')"
+          maturin build --release --out dist
 
       - name: Smoke-test the wheel
         run: |
