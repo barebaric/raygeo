@@ -12,6 +12,7 @@ use crate::formats::dxf::entity_parser::{
 use crate::formats::dxf::geometry_builder::append_shape;
 use crate::formats::dxf::group_code::{find, split_records, tokenize, Item};
 use crate::formats::dxf::shapes::transform_shape;
+use crate::formats::dxf::text::{parse_styles, TextStyle};
 use crate::geo::geometry::Geometry;
 use crate::geo::read_output::ReadOutput;
 use crate::geo::types::Rect;
@@ -100,6 +101,20 @@ pub fn insunits_to_mm(insunits: i64) -> Option<f64> {
     }
 }
 
+/// The unit conversion to use for the document.
+///
+/// A file with no HEADER section at all was written by something that
+/// omits units entirely, and those drawings are conventionally in
+/// metres. A file that has a header but leaves `$INSUNITS` out is read
+/// as its native units.
+fn resolved_units_to_mm(header: &DxfHeader, has_header_section: bool) -> f64 {
+    match insunits_to_mm(header.insunits) {
+        Some(scale) => scale,
+        None if !has_header_section => DEFAULT_UNITS_TO_MM,
+        None => 1.0,
+    }
+}
+
 /// Reads a DXF document.
 ///
 /// Returns the geometry grouped by layer, in native drawing units, Y up.
@@ -127,8 +142,15 @@ fn read_impl(data: &str, with_inserts: bool) -> RaygeoResult<StructuredOutput> {
     let empty = Vec::new();
     let header = parse_header(sections.get("HEADER").unwrap_or(&empty));
     let has_header_section = sections.contains_key("HEADER");
-    let blocks = parse_blocks(sections.get("BLOCKS").unwrap_or(&empty));
+    let units_to_mm = resolved_units_to_mm(&header, has_header_section);
+    let styles = parse_styles(sections.get("TABLES").unwrap_or(&empty));
     let mut issues = Vec::new();
+    let blocks = parse_blocks(
+        sections.get("BLOCKS").unwrap_or(&empty),
+        &styles,
+        units_to_mm,
+        &mut issues,
+    );
     // The section's own SECTION record is metadata; only the records
     // after it are entities.
     let entity_records = sections.get("ENTITIES").map(Vec::as_slice);
@@ -138,6 +160,8 @@ fn read_impl(data: &str, with_inserts: bool) -> RaygeoResult<StructuredOutput> {
             .unwrap_or(&empty),
         DMat4::IDENTITY,
         None,
+        &styles,
+        units_to_mm,
         &mut issues,
     );
     let resolved = resolve_blocks(content, &blocks, with_inserts, &mut issues);
@@ -233,7 +257,12 @@ fn parse_header(records: &[&[Item]]) -> DxfHeader {
 }
 
 /// Parses the BLOCKS section into named block definitions.
-fn parse_blocks(records: &[&[Item]]) -> HashMap<String, Block> {
+fn parse_blocks(
+    records: &[&[Item]],
+    styles: &HashMap<String, TextStyle>,
+    units_to_mm: f64,
+    issues: &mut Vec<String>,
+) -> HashMap<String, Block> {
     let mut blocks = HashMap::new();
     let mut index = 0;
     while index < records.len() {
@@ -263,12 +292,13 @@ fn parse_blocks(records: &[&[Item]]) -> HashMap<String, Block> {
             body_end += 1;
         }
         let end = body_end.min(records.len());
-        let mut nested_issues = Vec::new();
         let content = parse_records(
             &records[body_start..end],
             DMat4::IDENTITY,
             None,
-            &mut nested_issues,
+            styles,
+            units_to_mm,
+            issues,
         );
         let SectionContent { shapes, inserts } = content;
         let entities = shapes
@@ -514,15 +544,7 @@ fn build_output(
     ReadOutput {
         layers,
         bounds,
-        units_to_mm: match insunits_to_mm(header.insunits) {
-            Some(scale) => scale,
-            // A file with no HEADER section at all was written by
-            // something that omits units entirely, and those drawings
-            // are conventionally in metres. A file that has a header
-            // but leaves $INSUNITS out is read as its native units.
-            None if !has_header_section => DEFAULT_UNITS_TO_MM,
-            None => 1.0,
-        },
+        units_to_mm: resolved_units_to_mm(header, has_header_section),
         is_y_down: false,
         z_range: (min_z, max_z),
         issues,

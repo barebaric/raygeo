@@ -7,6 +7,10 @@ sidebar_label: raygeo.formats.dxf
 
 *Lines, arcs, circles and bulges grouped by layer*
 
+![TEXT and MTEXT, including styled and block-inserted text](images/formats-dxf-text.png)
+
+*TEXT and MTEXT, including styled and block-inserted text*
+
 ![Geometry written as DXF and read back](images/formats-dxf-write-roundtrip.png)
 
 *Geometry written as DXF and read back*

@@ -7,12 +7,14 @@
 use glam::DMat4;
 
 use crate::formats::dxf::entity::{Shape, Vertex};
+use crate::geo::types::Command;
 
 /// Applies an affine transform to a shape in place.
 ///
 /// The transform may scale non-uniformly, so circular arcs and circles
 /// become ellipses and are converted to bezier curves. Splines are
-/// already beziers and are transformed point by point.
+/// already beziers and are transformed point by point. Text outlines
+/// keep their subpaths and are transformed as a whole.
 pub fn transform_shape(shape: &Shape, transform: DMat4) -> Shape {
     match shape {
         Shape::Point(point) => Shape::Point(transform.transform_point3(*point)),
@@ -53,6 +55,11 @@ pub fn transform_shape(shape: &Shape, transform: DMat4) -> Shape {
                     .collect(),
             }
         }
+        Shape::Text(geometry) => {
+            let mut transformed = geometry.clone();
+            transformed.transform(&transform);
+            Shape::Text(transformed)
+        }
     }
 }
 
@@ -82,6 +89,27 @@ pub fn shape_z_range(shape: &Shape) -> (f64, f64) {
             |(low, high), segment| {
                 let zs =
                     [segment[0].z, segment[1].z, segment[2].z, segment[3].z];
+                let lo = zs.iter().copied().fold(f64::INFINITY, f64::min);
+                let hi = zs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                (low.min(lo), high.max(hi))
+            },
+        ),
+        Shape::Text(geometry) => geometry.data.iter().fold(
+            (f64::INFINITY, f64::NEG_INFINITY),
+            |(low, high), command| {
+                let zs = match command {
+                    Command::Move { end } | Command::Line { end } => {
+                        [end.z, end.z, end.z]
+                    }
+                    Command::Arc {
+                        end, center_offset, ..
+                    } => [end.z, center_offset.z, end.z],
+                    Command::Bezier {
+                        end,
+                        control1,
+                        control2,
+                    } => [end.z, control1.z, control2.z],
+                };
                 let lo = zs.iter().copied().fold(f64::INFINITY, f64::min);
                 let hi = zs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 (low.min(lo), high.max(hi))

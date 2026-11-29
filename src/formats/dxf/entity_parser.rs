@@ -1,5 +1,6 @@
 //! Entity parsing: turning DXF records into world-space shapes.
 
+use std::collections::HashMap;
 use std::f64::consts::TAU;
 
 use glam::{DMat4, DVec3};
@@ -9,6 +10,7 @@ use crate::formats::dxf::entity::{
 };
 use crate::formats::dxf::group_code::{find, find_f64, Item};
 use crate::formats::dxf::ocs::Ocs;
+use crate::formats::dxf::text::{parse_mtext, parse_text, TextStyle};
 
 /// What one record parsed into.
 #[derive(Debug)]
@@ -45,11 +47,15 @@ pub struct SectionContent {
 ///
 /// `parent_transform` maps the coordinates of everything in `records`
 /// into world space. For modelspace it is the identity; for the contents
-/// of a block it is the accumulated insertion transform.
-pub fn parse_records(
+/// of a block it is the accumulated insertion transform. `styles` holds
+/// the document's `STYLE` table, and `units_to_mm` converts text heights
+/// between native units and the millimetres the font engine uses.
+pub(crate) fn parse_records(
     records: &[&[Item]],
     parent_transform: DMat4,
     inherited_layer: Option<&str>,
+    styles: &HashMap<String, TextStyle>,
+    units_to_mm: f64,
     issues: &mut Vec<String>,
 ) -> SectionContent {
     let mut content = SectionContent::default();
@@ -71,7 +77,8 @@ pub fn parse_records(
             index += 1 + consumed;
             continue;
         }
-        match parse_single(record, &kind, parent_transform) {
+        match parse_single(record, &kind, parent_transform, styles, units_to_mm)
+        {
             Parsed::Shape(shape) => {
                 let layer = effective_layer(&layer_of(record), inherited_layer);
                 content.shapes.push((layer, shape));
@@ -115,7 +122,13 @@ pub fn effective_layer(layer: &str, inherited_layer: Option<&str>) -> String {
 }
 
 /// Parses one record that is a complete entity by itself.
-fn parse_single(record: &[Item], kind: &str, transform: DMat4) -> Parsed {
+fn parse_single(
+    record: &[Item],
+    kind: &str,
+    transform: DMat4,
+    styles: &HashMap<String, TextStyle>,
+    units_to_mm: f64,
+) -> Parsed {
     match kind {
         "LINE" => parse_line(record, transform),
         "CIRCLE" => parse_circle(record, transform),
@@ -125,7 +138,14 @@ fn parse_single(record: &[Item], kind: &str, transform: DMat4) -> Parsed {
         "LWPOLYLINE" => parse_lwpolyline(record, transform),
         "SPLINE" => parse_spline(record, transform),
         "INSERT" => parse_insert(record, transform),
-        "TEXT" | "MTEXT" => Parsed::Unsupported(kind.to_string()),
+        "TEXT" => parse_text(record, transform, styles, units_to_mm)
+            .map(Shape::Text)
+            .map(Parsed::Shape)
+            .unwrap_or(Parsed::Skipped),
+        "MTEXT" => parse_mtext(record, transform, styles, units_to_mm)
+            .map(Shape::Text)
+            .map(Parsed::Shape)
+            .unwrap_or(Parsed::Skipped),
         "SOLID" | "TRACE" | "3DFACE" | "HATCH" => {
             parse_solid(record, transform)
         }
@@ -138,7 +158,7 @@ fn parse_single(record: &[Item], kind: &str, transform: DMat4) -> Parsed {
 }
 
 /// The extrusion vector of a record, defaulting to +Z.
-fn extrusion_of(record: &[Item]) -> DVec3 {
+pub(crate) fn extrusion_of(record: &[Item]) -> DVec3 {
     let x = find_f64(record, 210).unwrap_or(0.0);
     let y = find_f64(record, 220).unwrap_or(0.0);
     let z = find_f64(record, 230).unwrap_or(1.0);
@@ -150,7 +170,7 @@ fn extrusion_of(record: &[Item]) -> DVec3 {
 }
 
 /// Reads the X/Y/Z triple starting at `code`.
-fn find_point(record: &[Item], code: i32, default_z: f64) -> DVec3 {
+pub(crate) fn find_point(record: &[Item], code: i32, default_z: f64) -> DVec3 {
     DVec3::new(
         find_f64(record, code).unwrap_or(0.0),
         find_f64(record, code + 10).unwrap_or(0.0),

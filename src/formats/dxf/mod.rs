@@ -26,4 +26,5 @@ pub mod group_code;
 pub mod ocs;
 pub mod reader;
 pub mod shapes;
+pub(crate) mod text;
 pub mod writer;

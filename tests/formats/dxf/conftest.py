@@ -10,18 +10,34 @@ def asset(name: str) -> str:
     return (ASSETS / name).read_text()
 
 
-def document(entities, header=None) -> str:
+def document(entities, header=None, styles=None) -> str:
     """Wrap entity definitions in a minimal DXF document.
 
     Each entity is a ``(type, layer, [(group_code, value), ...])`` tuple.
+    ``styles`` is a list of :func:`style` entries for the ``STYLE`` table.
     """
     lines = ["0", "SECTION", "2", "HEADER"]
     for name, value in (header or {}).items():
         lines += ["9", name, str(value_code(value)), str(value)]
-    lines += ["0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"]
+    lines += ["0", "ENDSEC"]
+    if styles:
+        lines += table_lines("STYLE", styles)
+    lines += ["0", "SECTION", "2", "ENTITIES"]
     lines += entity_lines(entities)
     lines += ["0", "ENDSEC", "0", "EOF"]
     return "\n".join(lines) + "\n"
+
+
+def table_lines(name, entries) -> list[str]:
+    """A ``TABLES`` section holding one table of name/value entries."""
+    lines = ["0", "SECTION", "2", "TABLES"]
+    lines += ["0", "TABLE", "2", name, "70", str(len(entries))]
+    for entry in entries:
+        lines += ["0", name]
+        for code, value in entry:
+            lines += [str(code), str(value)]
+    lines += ["0", "ENDTAB", "0", "ENDSEC"]
+    return lines
 
 
 def block_document(blocks, entities) -> str:
@@ -133,6 +149,82 @@ def rectangle(x, y, w, h, layer="0"):
             (20, y + h),
             (10, x),
             (20, y + h),
+        ],
+    )
+
+
+def style(
+    name="STANDARD",
+    font="arial.ttf",
+    height=0.0,
+    width=1.0,
+    oblique=0.0,
+):
+    """A STYLE table entry."""
+    return [
+        (2, name),
+        (70, 0),
+        (40, height),
+        (41, width),
+        (50, oblique),
+        (3, font),
+    ]
+
+
+def text(
+    x,
+    y,
+    value,
+    height=10.0,
+    rotation=0.0,
+    layer="0",
+    style_name="STANDARD",
+    width=1.0,
+    h_align=0,
+    v_align=0,
+):
+    """A TEXT entity."""
+    return (
+        "TEXT",
+        layer,
+        [
+            (10, x),
+            (20, y),
+            (30, 0.0),
+            (40, height),
+            (1, value),
+            (50, rotation),
+            (41, width),
+            (7, style_name),
+            (72, h_align),
+            (73, v_align),
+        ],
+    )
+
+
+def mtext(
+    x,
+    y,
+    value,
+    height=10.0,
+    rotation=0.0,
+    layer="0",
+    style_name="STANDARD",
+    attachment=1,
+):
+    """An MTEXT entity."""
+    return (
+        "MTEXT",
+        layer,
+        [
+            (10, x),
+            (20, y),
+            (30, 0.0),
+            (40, height),
+            (1, value),
+            (50, rotation),
+            (7, style_name),
+            (71, attachment),
         ],
     )
 
