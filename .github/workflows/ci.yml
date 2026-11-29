@@ -78,6 +78,43 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
+  # MSYS2's mingw Python has wheel tags that PyPI's win_amd64 wheels do
+  # not match, so consumers there compile the sdist unless a mingw-tagged
+  # wheel is available. Build and smoke-test one on every run.
+  msys2-wheel:
+    name: Build MSYS2 UCRT64 wheel
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-maturin
+            mingw-w64-ucrt-x86_64-rust
+
+      # maturin takes the platform tag from sysconfig.get_platform() on
+      # Windows, producing a mingw_x86_64_ucrt_gnu wheel that pip accepts
+      # without a --platform override.
+      - name: Build wheel
+        env:
+          PYO3_USE_RAW_DYLIB: "0"
+        run: maturin build --release --out dist
+
+      - name: Smoke-test the wheel
+        run: |
+          python -m pip install --break-system-packages \
+            --no-index --find-links dist raygeo
+          python -c "import raygeo; from raygeo.geo import Matrix"
+
   lint-and-typecheck:
     name: Lint and typecheck
     needs: linux-wheel

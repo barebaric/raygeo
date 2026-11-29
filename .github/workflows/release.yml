@@ -58,9 +58,56 @@ jobs:
           name: sdist
           path: dist/*.tar.gz
 
+  build-msys2-wheel:
+    name: Build MSYS2 UCRT64 wheel
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-maturin
+            mingw-w64-ucrt-x86_64-rust
+
+      # maturin takes the platform tag from sysconfig.get_platform() on
+      # Windows, so this wheel is tagged mingw_x86_64_ucrt_gnu and pip
+      # accepts it without a --platform override. For the mingw stable
+      # ABI it also configures PyO3 to link libpython3.dll.
+      - name: Build wheel
+        env:
+          PYO3_USE_RAW_DYLIB: "0"
+        run: maturin build --release --out dist
+
+      - name: Smoke-test the wheel
+        run: |
+          python -m pip install --break-system-packages \
+            --no-index --find-links dist raygeo
+          python -c "import raygeo; from raygeo.geo import Matrix"
+
+      - name: Upload wheels as artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheels-windows-msys2
+          path: dist/*.whl
+
   publish:
     name: Publish to PyPI
-    needs: [build-wheels, build-sdist]
+    needs: [build-wheels, build-sdist, build-msys2-wheel]
     runs-on: ubuntu-latest
     permissions:
       id-token: write
