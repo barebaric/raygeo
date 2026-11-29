@@ -251,12 +251,24 @@ impl XtoolNetworkDriver {
     /// every command silently fails.
     async fn verify_machine(&self) -> Result<String, DriverError> {
         let timeout = XtoolConfig::secs(self.config.request_timeout);
-        let machine_type = probe_machine_type(
+        self.raw_tx_line("GET /getmachinetype");
+        let body = match fetch_machine_type(
             &self.config.host,
             self.config.http_port,
             timeout,
         )
-        .await?;
+        .await
+        {
+            Ok(body) => {
+                self.raw_rx_line(body.trim());
+                body
+            }
+            Err(err) => {
+                self.log_http_error(&err);
+                return Err(err);
+            }
+        };
+        let machine_type = parse_machine_type(&body)?;
         if !machine_type.to_ascii_lowercase().contains("xtool") {
             return Err(DriverError::Device(format!(
                 "the device at {}:{} did not identify itself as an \
@@ -462,7 +474,8 @@ impl XtoolNetworkDriver {
     // ---------------------------------------------------------------
 
     async fn request_get(&self, path: &str) -> Result<String, DriverError> {
-        let response = http::get(
+        self.raw_tx_line(&format!("GET {path}"));
+        let result = http::get(
             &self.config.host,
             self.config.http_port,
             path,
@@ -478,8 +491,10 @@ impl XtoolNetworkDriver {
                     response.status
                 )))
             }
-        })?;
-        Ok(response.text())
+        })
+        .map(|response| response.text());
+        self.log_http_result(&result);
+        result
     }
 
     async fn request_post(
@@ -488,7 +503,8 @@ impl XtoolNetworkDriver {
         content_type: &str,
         body: &[u8],
     ) -> Result<String, DriverError> {
-        let response = http::post(
+        self.raw_tx_line(&format!("POST {path} ({} bytes)", body.len()));
+        let result = http::post(
             &self.config.host,
             self.config.http_port,
             path,
@@ -506,8 +522,19 @@ impl XtoolNetworkDriver {
                     response.status
                 )))
             }
-        })?;
-        Ok(response.text())
+        })
+        .map(|response| response.text());
+        self.log_http_result(&result);
+        result
+    }
+
+    /// Mirror an HTTP exchange into the raw-I/O log so debug dumps
+    /// show the actual device conversation.
+    fn log_http_result(&self, result: &Result<String, DriverError>) {
+        match result {
+            Ok(text) => self.raw_rx_line(text.trim()),
+            Err(err) => self.log_http_error(err),
+        }
     }
 
     /// Validate the JSON acknowledgement of an HTTP API request: a
@@ -534,6 +561,14 @@ impl XtoolNetworkDriver {
 
     fn raw_tx_line(&self, line: &str) {
         self.events.raw_tx(line);
+    }
+
+    fn raw_rx_line(&self, line: &str) {
+        self.events.raw_rx(line);
+    }
+
+    fn log_http_error(&self, err: &DriverError) {
+        self.raw_rx_line(&format!("error: {err}"));
     }
 
     /// Execute a single G-code line without failing the caller on
@@ -581,6 +616,10 @@ impl XtoolNetworkDriver {
     // ---------------------------------------------------------------
 
     async fn run_inner(&self, gcode: &str) -> Result<(), DriverError> {
+        self.raw_tx_line(&format!(
+            "POST /upload?filetype=1 ({} bytes)",
+            gcode.len()
+        ));
         let text = http::post_multipart(
             &self.config.host,
             self.config.http_port,
@@ -600,7 +639,9 @@ impl XtoolNetworkDriver {
                     response.status
                 )))
             }
-        })?;
+        });
+        self.log_http_result(&text);
+        let text = text?;
         self.check_result(&text, "the upload")?;
 
         self.settled.clear();
@@ -627,14 +668,10 @@ impl XtoolNetworkDriver {
     }
 }
 
-/// Map a WebSocket event line to ``(status, error)``.  Returns
-/// ``Unknown`` for lines that carry no state information.
-/// GETs the machine-type endpoint and returns the reported type.
+/// GETs the machine-type endpoint and returns the raw response body.
 ///
-/// Fails on transport errors, unexpected HTTP statuses and
-/// malformed JSON bodies; a missing type field yields an empty
-/// string. The xTool identification itself is the caller's check.
-pub async fn probe_machine_type(
+/// Fails on transport errors and unexpected HTTP statuses.
+pub async fn fetch_machine_type(
     host: &str,
     port: u16,
     timeout: Duration,
@@ -651,8 +688,16 @@ pub async fn probe_machine_type(
                 )))
             }
         })?;
+    Ok(response.text())
+}
+
+/// Extract the machine type from a `/getmachinetype` body.
+///
+/// Fails on malformed JSON; a missing type field yields an empty
+/// string. The xTool identification itself is the caller's check.
+pub fn parse_machine_type(body: &str) -> Result<String, DriverError> {
     let payload: HashMap<String, Value> =
-        serde_json::from_str(&response.text()).map_err(|err| {
+        serde_json::from_str(body).map_err(|err| {
             DriverError::Device(format!(
                 "unexpected response from /getmachinetype: {err}"
             ))
@@ -664,6 +709,22 @@ pub async fn probe_machine_type(
         .to_string())
 }
 
+/// GETs the machine-type endpoint and returns the reported type.
+///
+/// Fails on transport errors, unexpected HTTP statuses and
+/// malformed JSON bodies; a missing type field yields an empty
+/// string. The xTool identification itself is the caller's check.
+pub async fn probe_machine_type(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<String, DriverError> {
+    let body = fetch_machine_type(host, port, timeout).await?;
+    parse_machine_type(&body)
+}
+
+/// Map a WebSocket event line to ``(status, error)``.  Returns
+/// ``Unknown`` for lines that carry no state information.
 fn parse_event(line: &str) -> (DeviceStatus, Option<DeviceError>) {
     let (status, error) = match line {
         "ok:IDLE" | "WORK_STOPPED" => (DeviceStatus::Idle, None),

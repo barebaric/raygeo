@@ -2,10 +2,14 @@
 //!
 //! Hand-rolled so the crate stays free of an HTTP client dependency:
 //! the APIs this module serves are small and fixed (short GET/POST
-//! replies and a multipart upload endpoint).  Requests are always
-//! sent with `Connection: close` and the response is read to EOF,
-//! which keeps the parser simple; both `Content-Length` and
-//! `Transfer-Encoding: chunked` bodies are decoded.
+//! replies and a multipart upload endpoint).  Requests are sent with
+//! `Connection: close`, but the response is completed on its framing
+//! (`Content-Length` or `Transfer-Encoding: chunked`) instead of
+//! waiting for the peer to close.  Embedded device APIs commonly keep
+//! the socket open for keep-alive clients even when the request asks
+//! for `close`, and a client that waits for EOF then discards a
+//! complete response and times out.  Responses without either framing
+//! header are still read to EOF.
 //!
 //! Dialing goes through [`crate::driver::core::connector::dial`]: on native
 //! hosts a plain TCP connection, or the connector the embedding
@@ -193,23 +197,32 @@ async fn request(
     extra_headers: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<HttpResponse, DriverError> {
-    tokio::time::timeout(timeout, async {
-        let stream = crate::driver::core::connector::dial(host, port)
-            .await
-            .map_err(|e| DriverError::Connection(e.to_string()))?;
-        exchange(
-            stream,
-            &format!("{host}:{port}"),
-            method,
-            path,
-            body,
-            extra_headers,
-        )
-        .await
-        .map_err(|e| DriverError::Connection(e.to_string()))
-    })
+    let endpoint = format!("{host}:{port}");
+    // The two phases time out separately so the caller can tell an
+    // unreachable device from a device that accepts the connection
+    // but never answers.
+    let stream = tokio::time::timeout(
+        timeout,
+        crate::driver::core::connector::dial(host, port),
+    )
     .await
-    .map_err(|_| DriverError::Timeout("operation timed out".to_string()))?
+    .map_err(|_| {
+        DriverError::Timeout(format!("timed out connecting to {endpoint}"))
+    })?
+    .map_err(|e| DriverError::Connection(format!("{endpoint}: {e}")))?;
+
+    tokio::time::timeout(
+        timeout,
+        exchange(stream, &endpoint, method, path, body, extra_headers),
+    )
+    .await
+    .map_err(|_| {
+        DriverError::Timeout(format!(
+            "no response from {endpoint} within {:.1}s",
+            timeout.as_secs_f64()
+        ))
+    })?
+    .map_err(|e| DriverError::Connection(format!("{endpoint}: {e}")))
 }
 
 /// Run a single HTTP exchange over an existing byte stream.
@@ -262,19 +275,86 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     }
     stream.flush().await?;
 
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).await?;
-    parse_response(&raw)
+    read_response(stream).await
 }
 
-fn parse_response(raw: &[u8]) -> Result<HttpResponse, std::io::Error> {
-    let split = find_header_end(raw).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "malformed HTTP response: no header terminator",
-        )
-    })?;
-    let (header_bytes, body_bytes) = raw.split_at(split);
+/// Read one HTTP response, stopping as soon as its framing says the
+/// body is complete.
+///
+/// A server that keeps the connection open after a complete response
+/// (keep-alive) must not stall the caller, so `Content-Length` and
+/// chunked bodies terminate the read without waiting for EOF.
+async fn read_response<S: AsyncRead + Unpin>(
+    mut stream: S,
+) -> Result<HttpResponse, std::io::Error> {
+    let mut raw = Vec::with_capacity(512);
+    let mut chunk = [0u8; 1024];
+    let header_end = loop {
+        if let Some(end) = find_header_end(&raw) {
+            break end;
+        }
+        if raw.len() > MAX_HEADER_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP response headers exceed the size limit",
+            ));
+        }
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "connection closed before the HTTP response headers",
+            ));
+        }
+        raw.extend_from_slice(&chunk[..read]);
+    };
+
+    let head = parse_head(&raw[..header_end])?;
+    let mut body = raw.split_off(header_end);
+
+    if head.chunked {
+        body = read_chunked_body(&mut stream, body).await?;
+    } else if let Some(length) = head.content_length {
+        while body.len() < length {
+            let read = stream.read(&mut chunk).await?;
+            if read == 0 {
+                // Some embedded firmware declares a length larger
+                // than the body it sends; keep what arrived rather
+                // than discarding an otherwise usable response.
+                break;
+            }
+            body.extend_from_slice(&chunk[..read]);
+        }
+        body.truncate(length);
+    } else {
+        loop {
+            let read = stream.read(&mut chunk).await?;
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..read]);
+        }
+    }
+
+    Ok(HttpResponse {
+        status: head.status,
+        body,
+    })
+}
+
+/// Guard against a peer that never sends a header terminator.
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+
+/// The framing-relevant parts of a response head.
+struct Head {
+    status: u16,
+    content_length: Option<usize>,
+    chunked: bool,
+}
+
+/// Parse the status line and the headers that determine the body
+/// framing.
+fn parse_head(header_bytes: &[u8]) -> Result<Head, std::io::Error> {
     let headers = String::from_utf8_lossy(header_bytes);
     let mut lines = headers.split("\r\n");
     let status_line = lines.next().unwrap_or_default();
@@ -308,26 +388,46 @@ fn parse_response(raw: &[u8]) -> Result<HttpResponse, std::io::Error> {
         }
     }
 
-    let body = if chunked {
-        decode_chunked(body_bytes)?
-    } else if let Some(length) = content_length {
-        body_bytes[..length.min(body_bytes.len())].to_vec()
-    } else {
-        body_bytes.to_vec()
-    };
-    Ok(HttpResponse { status, body })
+    Ok(Head {
+        status,
+        content_length,
+        chunked,
+    })
 }
 
-/// The number of bytes up to and including the `\r\n\r\n` header
-/// terminator.
-fn find_header_end(raw: &[u8]) -> Option<usize> {
-    raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
+/// Read and decode a chunked body until the terminating zero-sized
+/// chunk arrives.  Trailers are ignored: the connection is not reused.
+async fn read_chunked_body<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    mut raw: Vec<u8>,
+) -> Result<Vec<u8>, std::io::Error> {
+    let mut chunk = [0u8; 1024];
+    loop {
+        if let Some(decoded) = try_decode_chunked(&raw)? {
+            return Ok(decoded);
+        }
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "connection closed inside a chunked HTTP body",
+            ));
+        }
+        raw.extend_from_slice(&chunk[..read]);
+    }
 }
 
-fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+/// Decode *raw* if it holds a complete chunked body, and return
+/// ``None`` while more bytes are needed.
+fn try_decode_chunked(
+    mut raw: &[u8],
+) -> Result<Option<Vec<u8>>, std::io::Error> {
     let mut out = Vec::new();
-    while let Some(line_end) = find_crlf(body) {
-        let size_line = String::from_utf8_lossy(&body[..line_end]);
+    loop {
+        let Some(line_end) = find_crlf(raw) else {
+            return Ok(None);
+        };
+        let size_line = String::from_utf8_lossy(&raw[..line_end]);
         let size_str = size_line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_str, 16).map_err(|_| {
             std::io::Error::new(
@@ -335,15 +435,28 @@ fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, std::io::Error> {
                 format!("malformed chunk size: {size_str:?}"),
             )
         })?;
-        body = &body[line_end + 2..];
+        raw = &raw[line_end + 2..];
         if size == 0 {
-            break;
+            return Ok(Some(out));
         }
-        let take = size.min(body.len());
-        out.extend_from_slice(&body[..take]);
-        body = &body[(take + 2).min(body.len())..];
+        if raw.len() < size + 2 {
+            return Ok(None);
+        }
+        out.extend_from_slice(&raw[..size]);
+        if &raw[size..size + 2] != b"\r\n" {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "malformed chunk: missing CRLF after the data",
+            ));
+        }
+        raw = &raw[size + 2..];
     }
-    Ok(out)
+}
+
+/// The number of bytes up to and including the `\r\n\r\n` header
+/// terminator.
+fn find_header_end(raw: &[u8]) -> Option<usize> {
+    raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
 fn find_crlf(raw: &[u8]) -> Option<usize> {

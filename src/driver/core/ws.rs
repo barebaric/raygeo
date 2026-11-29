@@ -188,7 +188,11 @@ impl WsStream<DynStream> {
                 .map_err(|e| DriverError::Connection(e.0))
         })
         .await
-        .map_err(|_| DriverError::Timeout("operation timed out".to_string()))?
+        .map_err(|_| {
+            DriverError::Timeout(format!(
+                "timed out opening the WebSocket to {host}:{port}"
+            ))
+        })?
     }
 }
 
