@@ -4,6 +4,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (also completes a partial release)"
+        required: true
+        type: string
 
 jobs:
   build-wheels:
@@ -16,12 +21,14 @@ jobs:
           [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-15-intel, macos-15]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
-          VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
           sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
 
       - uses: PyO3/maturin-action@v1
@@ -40,11 +47,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
           sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
 
       - uses: PyO3/maturin-action@v1
@@ -66,12 +75,14 @@ jobs:
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
-          VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
           sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
 
       - uses: msys2/setup-msys2@v2
@@ -124,16 +135,29 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # PyPI rejects the mingw_x86_64_ucrt_gnu platform tag, so that
+      # wheel is only attached to the GitHub release.
+      - name: Split GitHub-only wheels
+        run: |
+          mkdir -p release-assets
+          for wheel in dist/*mingw_*.whl; do
+            [ -e "$wheel" ] && mv "$wheel" release-assets/
+          done
+
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
+          skip-existing: true
 
       - name: Upload artifacts to GitHub Release
         uses: softprops/action-gh-release@v3
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(inputs.tag || github.ref_name, 'v')
         with:
-          files: dist/*
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: |
+            dist/*
+            release-assets/*
 
   # Publishes the pure-Rust crates for embedding consumers.
   # Version numbers never live in git: they are stamped
