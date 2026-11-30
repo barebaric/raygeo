@@ -88,14 +88,14 @@ web-serial = [
 # workflow (both are stamped from the release tag before publishing).
 prof-macros = { path = "prof-macros", version = "0.1.0" }
 async-trait = "0.1"
-base64 = { version = "0.22", default-features = false, features = ["std"] }
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 bitflags = "2"
 clipper2-rs = "0.3"
 earcut = "0.4"
 # The crate has a public `log` module (dev tracing); alias the external
 # log facade so driver code can keep using `log_crate::debug!` etc.
 log_crate = { package = "log", version = "0.4" }
-env_filter = { version = "0.1", optional = true }
+env_filter = { version = "2.1", optional = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 fontdb = "0.24"
 futures-util = { version = "0.3", features = ["sink"], optional = true }
@@ -103,7 +103,7 @@ glam = { version = "0.34", features = ["serde"] }
 if-addrs = { version = "0.15", optional = true }
 libc = "0.2"
 libm = "0.2"
-mdns-sd = { version = "0.21.7", optional = true }
+mdns-sd = { version = "0.22.0", optional = true }
 nalgebra = "0.35"
 nalgebra-sparse = "0.12"
 nanoexpr = "0.2"
@@ -123,7 +123,7 @@ roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serialport = { version = "4.10", default-features = false }
-sha1 = { version = "0.10", default-features = false }
+sha1 = { version = "0.11", default-features = false }
 spade = "2"
 strum = { version = "0.28", features = ["derive"] }
 svgtypes = "0.16"
