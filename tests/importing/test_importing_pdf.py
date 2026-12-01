@@ -84,6 +84,17 @@ def test_import_pdf_flatten_merges_the_layers():
     assert result.layout[0].layer_id is None
 
 
+def test_import_pdf_unknown_layer_filter_falls_back_to_document():
+    spec = ImportSpec(active_layer_ids=["missing"])
+    result = import_pdf(_pdf(_line), spec)
+
+    assert result.vectorized is not None
+    assert result.vectorized.geometries_by_layer == []
+    assert len(result.layout) == 1
+    assert result.layout[0].layer_id is None
+    assert result.layout[0].crop_window == pytest.approx((0, 0, 100, 100))
+
+
 def test_import_pdf_trace_mode_is_not_part_of_the_reader():
     result = import_pdf(_pdf(_line), ImportSpec(mode=ImportMode.TRACE))
 
@@ -103,7 +114,8 @@ def test_import_pdf_with_no_geometry_reports_empty_default_layer():
     geometries = dict(vectorized.geometries_by_layer)
     assert set(geometries) == {"__default__"}
     assert geometries["__default__"].is_empty()
-    assert result.layout == []
+    assert len(result.layout) == 1
+    assert result.layout[0].layer_id == "__default__"
     assert "PDF contains no vector geometry" in result.warnings
 
 

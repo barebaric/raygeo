@@ -13,10 +13,15 @@ use super::{
     VectorizedDocument,
 };
 
-/// Computes the layout items for a parsed and vectorized document.
+/// Computes the layout items for a parsed document.
+///
+/// An empty layer still produces an item, matching the way the
+/// embedding application has always imported empty layers. When a layer
+/// filter matches nothing, the document bounds are laid out as a single
+/// item instead.
 pub fn calculate_layout(
     parsed: &ParsedDocument,
-    vectorized: &VectorizedDocument,
+    _vectorized: &VectorizedDocument,
     spec: &ImportSpec,
 ) -> Vec<LayoutItem> {
     let split = spec.layer_import_mode != LayerImportMode::Flatten;
@@ -29,15 +34,24 @@ pub fn calculate_layout(
                     continue;
                 }
             }
-            if !geometry_exists(vectorized, &layer.layer_id) {
-                continue;
-            }
             items.push(calculate_layout_item(
                 layer.content_bounds,
                 parsed,
                 Some(layer.layer_id.clone()),
                 Some(layer.name.clone()),
                 layer.color.clone(),
+                None,
+                None,
+                None,
+            ));
+        }
+        if items.is_empty() {
+            items.push(calculate_layout_item(
+                parsed.document_bounds,
+                parsed,
+                None,
+                None,
+                None,
                 None,
                 None,
                 None,
@@ -133,11 +147,4 @@ fn union_bounds(layers: &[LayerGeometry]) -> Option<Rect> {
         rect.max.y = rect.max.y.max(bounds.max.y);
     }
     Some(rect)
-}
-
-fn geometry_exists(vectorized: &VectorizedDocument, layer_id: &str) -> bool {
-    vectorized
-        .geometries_by_layer
-        .iter()
-        .any(|(id, geometry)| id == layer_id && !geometry.is_empty())
 }
