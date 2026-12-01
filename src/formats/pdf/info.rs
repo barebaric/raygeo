@@ -231,6 +231,17 @@ pub(crate) fn ocg_layers(document: &Document) -> Vec<PdfLayer> {
 /// Resolves the display name of an optional-content group or membership
 /// dictionary.
 pub(crate) fn oc_name(document: &Document, object: &Object) -> Option<String> {
+    oc_name_at(document, object, 0)
+}
+
+fn oc_name_at(
+    document: &Document,
+    object: &Object,
+    depth: usize,
+) -> Option<String> {
+    if depth >= 8 {
+        return None;
+    }
     let (_, object) = document.dereference(object).ok()?;
     match object {
         Object::Dictionary(dictionary) => {
@@ -243,7 +254,7 @@ pub(crate) fn oc_name(document: &Document, object: &Object) -> Option<String> {
                 dictionary.get_deref(b"OCGs", document)
             {
                 for item in items {
-                    if let Some(name) = oc_name(document, item) {
+                    if let Some(name) = oc_name_at(document, item, depth + 1) {
                         return Some(name);
                     }
                 }
@@ -252,7 +263,7 @@ pub(crate) fn oc_name(document: &Document, object: &Object) -> Option<String> {
         }
         Object::Array(items) => {
             for item in items {
-                if let Some(name) = oc_name(document, item) {
+                if let Some(name) = oc_name_at(document, item, depth + 1) {
                     return Some(name);
                 }
             }
