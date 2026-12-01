@@ -1335,6 +1335,24 @@ class Ops:
         :returns: A new Ops containing only the frame endpoints.
         :complexity: O(n) time, O(n) space
         """
+    def get_frame_outline(self, include_zero_power: builtins.bool = False) -> builtins.list[tuple[builtins.float, builtins.float]]:
+        r"""
+        The convex outline of the cutting moves, as a closed polygon.
+        
+        Curves are linearised. Travel moves are left out, and cutting
+        moves at zero power (e.g. overscan lead-ins and lead-outs) are
+        ignored unless *include_zero_power* is set. Scanlines
+        contribute only the span that carries power. The hull is
+        simplified and then grown by the simplification tolerance, so
+        the outline stays a handful of corners without cutting into
+        the design.
+        
+        :param include_zero_power: Include moves issued at zero power
+            (default False).
+        :returns: The outline as closed ``(x, y)`` corners, or an empty
+            list when the cuts have no area.
+        :complexity: O(n log n) time, O(n) space
+        """
     def estimate_time(self, default_feed_rate: builtins.float = 1000.0, default_rapid_rate: builtins.float = 3000.0, acceleration: builtins.float = 1000.0) -> builtins.float:
         r"""
         Estimate the total processing time for this sequence.

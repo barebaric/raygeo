@@ -1542,6 +1542,27 @@ Extract a frame (first and last endpoints) from the sequence.
 | _Returns_    | `Ops`                    | A new Ops containing only the frame endpoints.   |
 | _Complexity_ |                          | O(n) time, O(n) space                            |
 
+### `get_frame_outline()`
+
+```python
+get_frame_outline(
+    include_zero_power: bool = False,
+) -> list[tuple[float, float]]
+```
+
+The convex outline of the cutting moves, as a closed polygon.
+
+Curves are linearised. Travel moves are left out, and cutting moves at zero power (e.g. overscan
+lead-ins and lead-outs) are ignored unless *include_zero_power* is set. Scanlines contribute only
+the span that carries power. The hull is simplified and then grown by the simplification tolerance,
+so the outline stays a handful of corners without cutting into the design.
+
+| Parameter            | Type                        | Description                                                                          |
+| -------------------- | --------------------------- | ------------------------------------------------------------------------------------ |
+| `include_zero_power` | `bool = False`              | Include moves issued at zero power (default False).                                  |
+| _Returns_            | `list[tuple[float, float]]` | The outline as closed `(x, y)` corners, or an empty list when the cuts have no area. |
+| _Complexity_         |                             | O(n log n) time, O(n) space                                                          |
+
 ### `group_by_auxiliary_state()`
 
 ```python
