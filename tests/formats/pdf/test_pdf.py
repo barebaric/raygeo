@@ -1,5 +1,6 @@
 import base64
 import io
+from pathlib import Path
 
 import cairo
 import pytest
@@ -196,6 +197,78 @@ def test_form_xobject_matrix_is_applied():
     assert len(page.layers) == 1
     _name, geometry = page.layers[0]
     assert geometry.rect() == pytest.approx((30, 30, 110, 110))
+
+
+ASSETS = Path(__file__).parent / "assets"
+
+
+def _draw_text(context, x=20.0, y=50.0, size=20.0):
+    context.select_font_face(
+        "sans-serif",
+        cairo.FONT_SLANT_NORMAL,
+        cairo.FONT_WEIGHT_NORMAL,
+    )
+    context.set_font_size(size)
+    context.move_to(x, y)
+    context.show_text("Hello PDF")
+
+
+def test_text_outlines_are_extracted():
+    page = read_page_geometry(
+        _pdf(lambda context: _draw_text(context), width=200, height=100)
+    )
+
+    assert page.issues == []
+    _name, geometry = page.layers[0]
+    assert not geometry.is_empty()
+    x0, y0, x1, y1 = geometry.rect()
+    assert 20 <= x0 <= 24
+    assert 110 <= x1 <= 116
+    assert 45 <= y0 <= 52
+    assert 60 <= y1 <= 70
+
+
+def test_text_position_follows_the_text_matrix():
+    first = read_page_geometry(
+        _pdf(
+            lambda context: _draw_text(context, x=20),
+            width=200,
+            height=100,
+        )
+    ).layers[0][1]
+    second = read_page_geometry(
+        _pdf(
+            lambda context: _draw_text(context, x=70),
+            width=200,
+            height=100,
+        )
+    ).layers[0][1]
+
+    assert second.rect()[0] - first.rect()[0] == pytest.approx(50, abs=1)
+
+
+def test_text_with_a_base14_font_uses_the_system_font():
+    data = (ASSETS / "text-base14.pdf").read_bytes()
+    page = read_page_geometry(data)
+
+    assert page.issues == []
+    x0, y0, x1, y1 = page.layers[0][1].rect()
+    assert x0 == pytest.approx(21.96, abs=0.5)
+    assert x1 == pytest.approx(114.86, abs=1)
+    assert y0 == pytest.approx(49.71, abs=0.5)
+    assert y1 == pytest.approx(65.2, abs=0.5)
+
+
+def test_text_with_a_type0_identity_font_uses_embedded_glyphs():
+    data = (ASSETS / "text-type0.pdf").read_bytes()
+    page = read_page_geometry(data)
+
+    assert page.issues == []
+    x0, y0, x1, y1 = page.layers[0][1].rect()
+    assert x0 == pytest.approx(21.96, abs=0.5)
+    assert x1 == pytest.approx(114.86, abs=1)
+    assert y0 == pytest.approx(49.71, abs=0.5)
+    assert y1 == pytest.approx(65.2, abs=0.5)
 
 
 def test_encrypted_pdf_is_rejected():

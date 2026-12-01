@@ -1617,6 +1617,7 @@ dependencies = [
  "bitflags 2.13.2",
  "clipper2-rs",
  "earcut",
+ "encoding_rs",
  "env_filter",
  "flate2",
  "fontdb",

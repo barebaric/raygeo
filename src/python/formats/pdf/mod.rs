@@ -17,9 +17,11 @@ pub(crate) const MODULE_DOC: &str = "\
 PDF vector import and single-image page writing.
 
 Reads the painted path geometry of a PDF page without a rasterizer or
-an external PDF library. Text, images, fills and stroke widths are
-ignored: the result is the centre-line geometry of every painted path,
-in PDF points with the origin at the page's bottom-left corner.
+an external PDF library. Text is converted to glyph outlines with the
+file's embedded fonts (or the closest system font when none is
+embedded); images, fills and stroke widths are ignored. The result is
+the centre-line geometry of every painted path, in PDF points with the
+origin at the page's bottom-left corner.
 
 Optional-content groups (PDF layers) become separate geometries, form
 XObjects are expanded, and encrypted documents are rejected.

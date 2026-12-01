@@ -12,6 +12,9 @@ use super::info::{
     check_encrypted, layer_for_property, load, media_box, number_of,
     page_resources, reject_encrypted,
 };
+use super::text::{
+    adjust_position, load_font, show_text, TextObject, TextState,
+};
 
 /// Upper bound for a decoded page or form content stream.
 const MAX_CONTENT_BYTES: usize = 256 * 1024 * 1024;
@@ -76,6 +79,7 @@ struct GState {
     ctm: Matrix,
     dash: Vec<f64>,
     dash_phase: f64,
+    text: TextState,
 }
 
 impl Default for GState {
@@ -84,6 +88,7 @@ impl Default for GState {
             ctm: Matrix::identity(),
             dash: Vec::new(),
             dash_phase: 0.0,
+            text: TextState::default(),
         }
     }
 }
@@ -225,10 +230,133 @@ fn interpret(
     let mut state = initial.clone();
     let mut saved: Vec<GState> = Vec::new();
     let mut path = PathBuilder::default();
+    let mut text: Option<TextObject> = None;
 
     for operation in content.operations {
         let operands = &operation.operands;
         match operation.operator.as_str() {
+            "BT" => text = Some(TextObject::default()),
+            "ET" => text = None,
+            "Tf" => {
+                let name =
+                    operands.first().and_then(|item| item.as_name().ok());
+                let size =
+                    operands.get(1).and_then(|item| number_of(document, item));
+                if let (Some(name), Some(size)) = (name, size) {
+                    state.text.font_size = size;
+                    match load_font(document, resources, name) {
+                        Ok(font) => {
+                            for issue in &font.issues {
+                                sink.issue(issue);
+                            }
+                            state.text.font = Some(std::sync::Arc::new(font));
+                        }
+                        Err(message) => {
+                            sink.issue(&message);
+                            state.text.font = None;
+                        }
+                    }
+                }
+            }
+            "Tc" => {
+                if let Some(value) = operand_number(document, operands, 0) {
+                    state.text.char_spacing = value;
+                }
+            }
+            "Tw" => {
+                if let Some(value) = operand_number(document, operands, 0) {
+                    state.text.word_spacing = value;
+                }
+            }
+            "Tz" => {
+                if let Some(value) = operand_number(document, operands, 0) {
+                    state.text.horizontal_scale = value / 100.0;
+                }
+            }
+            "TL" => {
+                if let Some(value) = operand_number(document, operands, 0) {
+                    state.text.leading = value;
+                }
+            }
+            "Ts" => {
+                if let Some(value) = operand_number(document, operands, 0) {
+                    state.text.rise = value;
+                }
+            }
+            "Tr" => {
+                if let Some(value) = operand_number(document, operands, 0) {
+                    state.text.render_mode = value as i64;
+                }
+            }
+            "Td" | "TD" => {
+                if let Some(values) = numbers_operands(document, operands, 2) {
+                    if operation.operator == "TD" {
+                        state.text.leading = -values[1];
+                    }
+                    if let Some(text) = text.as_mut() {
+                        text.translate_line(values[0], values[1]);
+                    }
+                }
+            }
+            "Tm" => {
+                if let Some(values) = numbers_operands(document, operands, 6) {
+                    if let Some(text) = text.as_mut() {
+                        text.set_matrix(&values);
+                    }
+                }
+            }
+            "T*" => {
+                let leading = state.text.leading;
+                if let Some(text) = text.as_mut() {
+                    text.translate_line(0.0, -leading);
+                }
+            }
+            "Tj" => {
+                if let Some(bytes) = operands.first().and_then(string_operand) {
+                    paint_text(&mut text, &state, layers, sink, bytes);
+                }
+            }
+            "'" => {
+                let leading = state.text.leading;
+                if let Some(text_object) = text.as_mut() {
+                    text_object.translate_line(0.0, -leading);
+                }
+                if let Some(bytes) = operands.first().and_then(string_operand) {
+                    paint_text(&mut text, &state, layers, sink, bytes);
+                }
+            }
+            "\"" => {
+                if let Some(value) = operand_number(document, operands, 0) {
+                    state.text.word_spacing = value;
+                }
+                if let Some(value) = operand_number(document, operands, 1) {
+                    state.text.char_spacing = value;
+                }
+                let leading = state.text.leading;
+                if let Some(text_object) = text.as_mut() {
+                    text_object.translate_line(0.0, -leading);
+                }
+                if let Some(bytes) = operands.get(2).and_then(string_operand) {
+                    paint_text(&mut text, &state, layers, sink, bytes);
+                }
+            }
+            "TJ" => {
+                if let Some(Object::Array(items)) = operands.first() {
+                    for item in items {
+                        if let Some(bytes) = string_operand(item) {
+                            paint_text(&mut text, &state, layers, sink, bytes);
+                        } else if let Some(amount) = number_of(document, item) {
+                            if let Some(text_object) = text.as_mut() {
+                                adjust_position(
+                                    text_object,
+                                    amount,
+                                    &state.text,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             "q" => saved.push(state.clone()),
             "Q" => {
                 if let Some(previous) = saved.pop() {
@@ -321,6 +449,35 @@ fn interpret(
     }
 }
 
+fn operand_number(
+    document: &Document,
+    operands: &[Object],
+    index: usize,
+) -> Option<f64> {
+    operands
+        .get(index)
+        .and_then(|item| number_of(document, item))
+}
+
+fn string_operand(object: &Object) -> Option<&[u8]> {
+    object.as_str().ok()
+}
+
+fn paint_text(
+    text: &mut Option<TextObject>,
+    state: &GState,
+    layers: &[Option<String>],
+    sink: &mut PageSink,
+    bytes: &[u8],
+) {
+    let Some(text_object) = text.as_mut() else {
+        return;
+    };
+    let layer = effective_layer(layers);
+    let geometry = sink.geometry(&layer);
+    show_text(text_object, &state.text, &state.ctm, bytes, geometry);
+}
+
 fn paint(
     path: &mut PathBuilder,
     state: &GState,
@@ -403,6 +560,7 @@ fn paint_xobject(
         ctm: state.ctm * form_matrix(document, &stream.dict),
         dash: state.dash.clone(),
         dash_phase: state.dash_phase,
+        text: state.text.clone(),
     };
     let form_resources = match stream.dict.get_deref(b"Resources", document) {
         Ok(Object::Dictionary(dictionary)) => Some(dictionary),

@@ -92,6 +92,7 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 bitflags = "2"
 clipper2-rs = "0.3"
 earcut = "0.4"
+encoding_rs = "0.8"
 # The crate has a public `log` module (dev tracing); alias the external
 # log facade so driver code can keep using `log_crate::debug!` etc.
 log_crate = { package = "log", version = "0.4" }

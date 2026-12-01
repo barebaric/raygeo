@@ -22,6 +22,11 @@ q
 90 50 l
 S
 Q
+BT
+/F1 18 Tf
+10 70 Td
+(Hello PDF)Tj
+ET
 """
 
 
@@ -33,7 +38,9 @@ def _minimal_pdf(content: str) -> bytes:
         b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
         (
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
-            b"/Resources << >> /Contents 4 0 R >>"
+            b"/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 "
+            b"/BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >> "
+            b"/Contents 4 0 R >>"
         ),
         (
             b"<< /Length "

@@ -370,6 +370,95 @@ pub fn get_text_position(
     Some(pos_mm as f64)
 }
 
+/// Return the glyph outline of one font glyph, in points.
+///
+/// `font_data` is a TrueType/OpenType font program and `face_index`
+/// selects a face in a collection. The outline is placed with the
+/// baseline origin at `(0, 0)` and Y pointing up, like
+/// [`text_to_geometry`], but it is not converted to millimetres.
+///
+/// This is the primitive PDF text extraction uses: it positions glyphs
+/// from the file's own text matrix and PDF widths instead of re-laying
+/// out a string.
+///
+/// Returns `None` when the font cannot be read or the glyph has no
+/// outline.
+pub fn glyph_outline(
+    font_data: &[u8],
+    face_index: u32,
+    glyph_id: u16,
+    size_pt: f64,
+) -> Option<Geometry> {
+    if size_pt <= 0.0 {
+        return None;
+    }
+    let font = FontRef::from_index(font_data, face_index as usize)?;
+    let internal_scale = 4.0;
+    let ppem = (size_pt * internal_scale) as f32;
+    let mut scale_ctx = ScaleContext::new();
+    let mut scaler = scale_ctx.builder(font).size(ppem).hint(false).build();
+    let outline = scaler.scale_outline(glyph_id)?;
+
+    let mut geo = Geometry::new();
+    let mut builder = GeoPathBuilder::new(&mut geo, 0.0, 0.0);
+    (outline.points(), outline.verbs()).copy_to(&mut builder);
+    let inv = 1.0 / internal_scale;
+    geo.transform_2d(inv, 0.0, 0.0, inv, 0.0, 0.0);
+    Some(geo)
+}
+
+/// Map a Unicode character to a glyph id through a font's cmap.
+///
+/// Returns `None` when the font cannot be read or the character is not
+/// in the font.
+pub fn glyph_for_char(
+    font_data: &[u8],
+    face_index: u32,
+    character: char,
+) -> Option<u16> {
+    let font = FontRef::from_index(font_data, face_index as usize)?;
+    let glyph_id = font.charmap().map(character);
+    if glyph_id == 0 {
+        None
+    } else {
+        Some(glyph_id)
+    }
+}
+
+/// Return a glyph's advance width as a fraction of the em square.
+///
+/// Returns `None` when the font cannot be read.
+pub fn glyph_advance(
+    font_data: &[u8],
+    face_index: u32,
+    glyph_id: u16,
+) -> Option<f64> {
+    let font = FontRef::from_index(font_data, face_index as usize)?;
+    let upem = font.metrics(&[]).units_per_em as f64;
+    if upem <= 0.0 {
+        return None;
+    }
+    let advance = font.glyph_metrics(&[]).advance_width(glyph_id) as f64;
+    Some(advance / upem)
+}
+
+/// Return the font data and face index of the closest system font.
+///
+/// The lookup follows [`FontConfig`] semantics: the requested family
+/// first, then generic families, then any available face.
+///
+/// Returns `None` when no system font is available.
+pub fn system_font_data(
+    family: &str,
+    bold: bool,
+    italic: bool,
+) -> Option<(Vec<u8>, u32)> {
+    let config = FontConfig::new(family, 1.0).bold(bold).italic(italic);
+    let face_id = find_face_id(&config)?;
+    let entry = cached_font_data(face_id)?;
+    Some((entry.data, entry.index))
+}
+
 /// Bridge between [`swash::zeno::PathBuilder`] and [`Geometry`].
 ///
 /// Translates glyph outline commands (move, line, quad, cubic) into

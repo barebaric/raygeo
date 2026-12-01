@@ -2,10 +2,11 @@
 //!
 //! Reads the first page of a PDF and extracts the paths it paints. The
 //! reader interprets the page content stream directly, so no external
-//! PDF library, C library or rasterizer is needed. Text, images, fills
-//! and stroke widths are ignored: the result is the centre-line geometry
-//! of every painted path, in PDF points with the origin at the page's
-//! bottom-left corner.
+//! PDF library, C library or rasterizer is needed. Text is converted to
+//! glyph outlines with the file's embedded fonts (or the closest system
+//! font when none is embedded); images, fills and stroke widths are
+//! ignored. The result is the centre-line geometry of every painted
+//! path, in PDF points with the origin at the page's bottom-left corner.
 //!
 //! Optional-content groups (PDF layers) become separate geometries, so
 //! the embedding application can offer them for layer selection. Form
@@ -14,12 +15,14 @@
 //!
 //! - `info`: document metadata, page size and optional-content layers
 //! - `content`: page content-stream interpretation and path extraction
+//! - `text`: text state, font resources and glyph outlines
 //! - `dash`: dash-pattern expansion
 //! - `writer`: a minimal single-image page writer
 
 pub(crate) mod content;
 mod dash;
 mod info;
+mod text;
 mod writer;
 
 use crate::error::RaygeoResult;

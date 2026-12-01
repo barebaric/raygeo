@@ -119,6 +119,22 @@ def test_import_pdf_with_no_geometry_reports_empty_default_layer():
     assert "PDF contains no vector geometry" in result.warnings
 
 
+def test_import_pdf_includes_text_outlines():
+    def draw(context):
+        context.select_font_face("sans-serif")
+        context.set_font_size(20)
+        context.move_to(20, 50)
+        context.show_text("Hello PDF")
+
+    result = import_pdf(_pdf(draw, width=200, height=100))
+
+    assert result.errors == []
+    assert result.vectorized is not None
+    geometry = dict(result.vectorized.geometries_by_layer)["__default__"]
+    assert not geometry.is_empty()
+    assert geometry.rect()[2] > 100
+
+
 def test_import_pdf_rejects_invalid_data():
     result = import_pdf(b"not a pdf")
 
