@@ -1032,6 +1032,19 @@ fn string_field(
 fn clean_family(base_font: &str) -> String {
     let name = base_font.split(',').next().unwrap_or(base_font);
     let name = name.rsplit('+').next().unwrap_or(name);
+    let lower = name.to_lowercase();
+    if lower.contains("times") || lower.contains("serif") {
+        return "serif".to_string();
+    }
+    if lower.contains("courier") || lower.contains("mono") {
+        return "monospace".to_string();
+    }
+    if lower.contains("helvetica")
+        || lower.contains("arial")
+        || lower.contains("sans")
+    {
+        return "sans-serif".to_string();
+    }
     for suffix in [
         "-Regular",
         "-Bold",

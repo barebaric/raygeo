@@ -182,17 +182,23 @@ fn find_face_id(config: &FontConfig) -> Option<fontdb::ID> {
     } else {
         fontdb::Style::Normal
     };
-    // First try the family name directly, then try generic fallback,
-    // then fall back to any available font.
-    let families: &[fontdb::Family] = &[
-        fontdb::Family::Name(&config.family),
+    // First try the requested family (mapping the CSS generic names),
+    // then generic fallbacks, then any available font.
+    let requested = match config.family.to_lowercase().as_str() {
+        "serif" => fontdb::Family::Serif,
+        "sans-serif" | "sans" => fontdb::Family::SansSerif,
+        "monospace" | "mono" => fontdb::Family::Monospace,
+        _ => fontdb::Family::Name(&config.family),
+    };
+    let families = [
+        requested,
         fontdb::Family::SansSerif,
         fontdb::Family::Serif,
         fontdb::Family::Monospace,
     ];
     for family in families {
         let query = fontdb::Query {
-            families: &[*family],
+            families: &[family],
             weight,
             style,
             ..Default::default()

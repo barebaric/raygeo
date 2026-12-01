@@ -3,10 +3,25 @@ title: raygeo.formats.pdf
 sidebar_label: raygeo.formats.pdf
 ---
 
-![Text from text-type0.pdf, extracted as glyph outlines](images/formats-pdf-reading.png)
+![Lines, a rectangle, a cubic curve and a dashed line](images/formats-pdf-paths.png)
 
-*Text from text-type0.pdf, extracted as glyph outlines* PDF vector import and single-image page
-writing.
+*Lines, a rectangle, a cubic curve and a dashed line*
+
+![Optional-content groups imported as separate layers](images/formats-pdf-layers.png)
+
+*Optional-content groups imported as separate layers*
+
+![A rectangle placed through a translated form XObject](images/formats-pdf-form.png)
+
+*A rectangle placed through a translated form XObject*
+
+![Text drawn with an embedded Type0 font](images/formats-pdf-embedded-text.png)
+
+*Text drawn with an embedded Type0 font*
+
+![Base14 text drawn with a system font substitute](images/formats-pdf-system-text.png)
+
+*Base14 text drawn with a system font substitute* PDF vector import and single-image page writing.
 
 Reads the painted path geometry of a PDF page without a rasterizer or an external PDF library. Text
 is converted to glyph outlines with the file's embedded fonts (or the closest system font when none
