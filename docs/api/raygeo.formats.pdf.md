@@ -3,9 +3,9 @@ title: raygeo.formats.pdf
 sidebar_label: raygeo.formats.pdf
 ---
 
-![A rectangle and a dashed line extracted from a PDF page](images/formats-pdf-reading.png)
+![Text from text-type0.pdf, extracted as glyph outlines](images/formats-pdf-reading.png)
 
-*A rectangle and a dashed line extracted from a PDF page* PDF vector import and single-image page
+*Text from text-type0.pdf, extracted as glyph outlines* PDF vector import and single-image page
 writing.
 
 Reads the painted path geometry of a PDF page without a rasterizer or an external PDF library. Text
