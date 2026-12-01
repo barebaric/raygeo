@@ -3,7 +3,10 @@ title: raygeo.formats.pdf
 sidebar_label: raygeo.formats.pdf
 ---
 
-PDF vector import and single-image page writing.
+![A rectangle and a dashed line extracted from a PDF page](images/formats-pdf-reading.png)
+
+*A rectangle and a dashed line extracted from a PDF page* PDF vector import and single-image page
+writing.
 
 Reads the painted path geometry of a PDF page without a rasterizer or an external PDF library. Text,
 images, fills and stroke widths are ignored: the result is the centre-line geometry of every painted
