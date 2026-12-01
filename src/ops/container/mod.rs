@@ -893,7 +893,9 @@ impl Ops {
     /// Fractional span of a scanline that carries non-zero power
     /// values, as ``(t_start, t_end)`` fractions of the line length.
     /// ``None`` when every value is zero.
-    fn scanline_powered_span(power_values: &[u8]) -> Option<(f64, f64)> {
+    pub(crate) fn scanline_powered_span(
+        power_values: &[u8],
+    ) -> Option<(f64, f64)> {
         let len = power_values.len();
         if len == 0 {
             return None;
