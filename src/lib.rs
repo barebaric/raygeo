@@ -103,6 +103,7 @@ pub mod formats;
 pub mod fstring;
 pub mod geo;
 pub mod image;
+pub mod importing;
 pub mod log;
 pub mod mesh;
 pub mod ops;
@@ -181,7 +182,7 @@ pub(crate) const MODULE_DOC: &str = concat!(
     "\n",
     "    geo  →  ops  →  cnc\n",
     "      └→  sketch\n",
-    "    geo  →  formats\n",
+    "    geo  →  formats  →  importing\n",
     "    pipeline  (generic runtime; cnc depends on it)\n",
     "    driver    (transports and protocol sessions)\n",
     "\n",
@@ -216,8 +217,12 @@ pub(crate) const MODULE_DOC: &str = concat!(
     "    about CNC or ops — purely generic Compute/Aggregate dispatch.\n",
     "\n",
     "``formats`` — File-format import and export.\n",
-    "    CorelDRAW, SVG, G-code and DXF readers/writers; depends only on\n",
-    "    ``geo``.\n",
+    "    CorelDRAW, SVG, G-code, DXF and PDF readers/writers; depends\n",
+    "    only on ``geo``.\n",
+    "\n",
+    "``importing`` — Format-independent import pipeline.\n",
+    "    Turns a format reader's facts into page bounds, layers and\n",
+    "    layout matrices for the embedding application.\n",
     "\n",
     "``driver`` — Device transports and protocol sessions.\n",
     "    GRBL, Marlin, Smoothie, ESP3D, OctoPrint, xTool, Epilog, Ruida,\n",
@@ -250,7 +255,8 @@ pub(crate) const MODULE_DOC: &str = concat!(
     "- raygeo.ops — Command sequence (Ops) manipulation and motion assembly\n",
     "- raygeo.ops.convert — Format converters and machine-code encoders\n",
     "- raygeo.sketch — Constraint solving, entities and topology\n",
-    "- raygeo.formats — File-format import and export (CorelDRAW, SVG, G-code, DXF)\n",
+    "- raygeo.formats — File-format import and export (CorelDRAW, SVG, G-code, DXF, PDF)\n",
+    "- raygeo.importing — Format-independent scan/parse/vectorize/layout pipeline\n",
     "- raygeo.cnc — CNC orchestration (Plans, Intents, pipeline glue)\n",
     "- raygeo.pipeline — Generic runtime intent-tree executor\n",
     "- raygeo.driver — Machine drivers, discovery and remote daemon\n",
@@ -296,6 +302,7 @@ fn raygeo(m: &Bound<'_, PyModule>) -> PyResult<()> {
     python::formats::register(m)?;
     python::geo::register(m)?;
     python::image::register(m)?;
+    python::importing::register(m)?;
     python::mesh::register(m)?;
     python::ops::register(m)?;
     python::sketch::register(m)?;

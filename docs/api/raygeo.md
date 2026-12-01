@@ -12,7 +12,7 @@ The crate is split into layers that depend only downward::
 ```
 geo  →  ops  →  cnc
   └→  sketch
-geo  →  formats
+geo  →  formats  →  importing
 pipeline  (generic runtime; cnc depends on it)
 driver    (transports and protocol sessions)
 ```
@@ -38,8 +38,11 @@ Execute: run_intent() runs the pipeline and returns the final linked Ops.
 `pipeline` — Generic runtime. Runs an intent tree of nodes on a thread pool. Knows nothing about CNC
 or ops — purely generic Compute/Aggregate dispatch.
 
-`formats` — File-format import and export. CorelDRAW, SVG, G-code and DXF readers/writers; depends
-only on `geo`.
+`formats` — File-format import and export. CorelDRAW, SVG, G-code, DXF and PDF readers/writers;
+depends only on `geo`.
+
+`importing` — Format-independent import pipeline. Turns a format reader's facts into page bounds,
+layers and layout matrices for the embedding application.
 
 `driver` — Device transports and protocol sessions. GRBL, Marlin, Smoothie, ESP3D, OctoPrint, xTool,
 Epilog, Ruida, the simulator and the remote daemon, exposed as `raygeo.driver`. Pure Rust transports
@@ -69,7 +72,8 @@ command level.
 - raygeo.ops — Command sequence (Ops) manipulation and motion assembly
 - raygeo.ops.convert — Format converters and machine-code encoders
 - raygeo.sketch — Constraint solving, entities and topology
-- raygeo.formats — File-format import and export (CorelDRAW, SVG, G-code, DXF)
+- raygeo.formats — File-format import and export (CorelDRAW, SVG, G-code, DXF, PDF)
+- raygeo.importing — Format-independent scan/parse/vectorize/layout pipeline
 - raygeo.cnc — CNC orchestration (Plans, Intents, pipeline glue)
 - raygeo.pipeline — Generic runtime intent-tree executor
 - raygeo.driver — Machine drivers, discovery and remote daemon

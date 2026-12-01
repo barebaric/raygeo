@@ -1,0 +1,214 @@
+//! Format-independent import pipeline.
+//!
+//! Importers in [`crate::formats`] answer what a file draws. This layer
+//! turns that answer into the facts an application needs to place the
+//! content in a document: the source page size and coordinate system,
+//! the layers, and one layout item per resulting workpiece.
+//!
+//! The pipeline is deliberately independent of any application's
+//! document model. It produces plain geometry, rectangles and affine
+//! matrices; the embedding application creates its own objects from
+//! them.
+
+pub mod layout;
+mod pdf;
+
+use crate::geo::geometry::Geometry;
+use crate::geo::matrix::Matrix;
+use crate::geo::types::Rect;
+
+/// How a source is turned into vectors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportMode {
+    /// Use the geometry stored in the file.
+    Passthrough,
+    /// Trace a raster representation of the file.
+    Trace,
+}
+
+/// How source layers map to the embedding application's documents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerImportMode {
+    /// Merge source layers into the existing content.
+    MapToExisting,
+    /// Give each source layer its own document layer.
+    NewWorkflows,
+    /// Merge everything into one item.
+    Flatten,
+}
+
+/// Options controlling how a file is imported.
+#[derive(Clone, Debug)]
+pub struct ImportSpec {
+    /// Whether to use stored vectors or trace a raster.
+    pub mode: ImportMode,
+    /// Restrict the import to these source layer ids. `None` imports all.
+    pub active_layer_ids: Option<Vec<String>>,
+    /// How source layers are mapped into the document.
+    pub layer_import_mode: LayerImportMode,
+    /// Wrap the imported items in one group.
+    pub group_imported_layers: bool,
+    /// Trace threshold in the 0..1 range.
+    pub trace_threshold: f64,
+    /// Derive the trace threshold from the image's histogram.
+    pub trace_auto_threshold: bool,
+    /// Trace light content instead of dark content.
+    pub trace_invert: bool,
+    /// Pixels per inch used for raster-derived sources.
+    pub ppi: f64,
+}
+
+impl Default for ImportSpec {
+    fn default() -> Self {
+        ImportSpec {
+            mode: ImportMode::Passthrough,
+            active_layer_ids: None,
+            layer_import_mode: LayerImportMode::MapToExisting,
+            group_imported_layers: false,
+            trace_threshold: 0.5,
+            trace_auto_threshold: true,
+            trace_invert: false,
+            ppi: 96.0,
+        }
+    }
+}
+
+/// A layer discovered during the scan phase.
+#[derive(Clone, Debug)]
+pub struct LayerInfo {
+    /// The layer's identifier within the file.
+    pub id: String,
+    /// The layer's display name.
+    pub name: String,
+    /// Display colour in the 0..1 range, if the file states one.
+    pub color: Option<(f64, f64, f64)>,
+    /// Whether the layer is visible by default.
+    pub default_active: bool,
+    /// Number of geometric features on the layer, if known.
+    pub feature_count: Option<usize>,
+}
+
+/// The result of the scan phase.
+#[derive(Clone, Debug, Default)]
+pub struct ImportManifest {
+    /// Layers the file contains.
+    pub layers: Vec<LayerInfo>,
+    /// Document size in millimetres, if the format defines one.
+    pub natural_size_mm: Option<(f64, f64)>,
+    /// Document title.
+    pub title: Option<String>,
+    /// Non-critical issues found while scanning.
+    pub warnings: Vec<String>,
+    /// Problems that may prevent a complete import.
+    pub errors: Vec<String>,
+    /// Whether the file does not state a unit.
+    pub is_unitless: bool,
+    /// Whether the file's geometry spans several Z levels.
+    pub has_z_variation: bool,
+}
+
+/// The geometry of one layer, in native coordinates.
+#[derive(Clone, Debug)]
+pub struct LayerGeometry {
+    /// The layer's identifier.
+    pub layer_id: String,
+    /// The layer's display name.
+    pub name: String,
+    /// Bounding rectangle of the layer's content.
+    pub content_bounds: Rect,
+    /// Display colour as a hex string, if known.
+    pub color: Option<String>,
+}
+
+/// The result of the parse phase.
+#[derive(Clone, Debug)]
+pub struct ParsedDocument {
+    /// The document's bounds in native coordinates.
+    pub document_bounds: Rect,
+    /// Multiplier converting native units to millimetres.
+    pub native_unit_to_mm: f64,
+    /// Whether the native Y axis points down.
+    pub is_y_down: bool,
+    /// One entry per layer.
+    pub layers: Vec<LayerGeometry>,
+    /// The document's frame in world coordinates (millimetres, Y-up).
+    pub world_frame_of_reference: Rect,
+    /// Transform placing a background image in the world frame.
+    pub background_world_transform: Matrix,
+    /// Bounds of the original page before trimming, if any.
+    pub untrimmed_document_bounds: Option<Rect>,
+    /// Whether geometry is relative to its content bounds.
+    pub geometry_is_relative_to_bounds: bool,
+    /// Whether the bounds are already cropped to the content.
+    pub is_cropped_to_content: bool,
+}
+
+/// The result of the vectorize phase.
+#[derive(Clone, Debug, Default)]
+pub struct VectorizedDocument {
+    /// One geometry per layer, keyed by layer id.
+    pub geometries_by_layer: Vec<(String, Geometry)>,
+}
+
+/// One item to turn into a workpiece.
+#[derive(Clone, Debug)]
+pub struct LayoutItem {
+    /// The layer the item belongs to, if any.
+    pub layer_id: Option<String>,
+    /// The layer's display name.
+    pub layer_name: Option<String>,
+    /// Display colour as a hex string, if known.
+    pub color: Option<String>,
+    /// Transform from normalized (0..1, Y-up) to world millimetres.
+    pub world_matrix: Matrix,
+    /// Transform from native coordinates to normalized (0..1, Y-up).
+    pub normalization_matrix: Matrix,
+    /// The part of the source the item uses, in native coordinates.
+    pub crop_window: Rect,
+    /// Group identifier, if the item is part of a group.
+    pub group_id: Option<String>,
+    /// Group display name.
+    pub group_name: Option<String>,
+    /// Explicit geometry for the item, or `None` to use the layer's.
+    pub geometry: Option<Geometry>,
+}
+
+/// The complete result of an import.
+#[derive(Clone, Debug)]
+pub struct ImportResult {
+    /// File metadata and layer discovery.
+    pub manifest: ImportManifest,
+    /// Geometric facts, or `None` when parsing failed.
+    pub parsed: Option<ParsedDocument>,
+    /// Vectorized geometry, or `None` when vectorization failed.
+    pub vectorized: Option<VectorizedDocument>,
+    /// One entry per workpiece to create.
+    pub layout: Vec<LayoutItem>,
+    /// Non-critical issues.
+    pub warnings: Vec<String>,
+    /// Problems that prevented a complete import.
+    pub errors: Vec<String>,
+}
+
+impl ImportResult {
+    /// A result that failed before any geometry was read.
+    pub fn failure(error: String) -> Self {
+        ImportResult {
+            manifest: ImportManifest::default(),
+            parsed: None,
+            vectorized: None,
+            layout: Vec::new(),
+            warnings: Vec::new(),
+            errors: vec![error],
+        }
+    }
+}
+
+/// Reads a PDF through the import pipeline.
+///
+/// Only the passthrough mode is implemented: PDF trace vectorization
+/// belongs to the raster pipeline and is not part of the format reader.
+/// The result always carries the scan manifest, even when parsing fails.
+pub fn import_pdf(data: &[u8], spec: &ImportSpec) -> ImportResult {
+    pdf::import(data, spec)
+}

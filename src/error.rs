@@ -55,6 +55,19 @@ pub enum RaygeoError {
     #[error("could not read the CorelDRAW file: {0}")]
     CdrParseError(String),
 
+    // ── PDF / Input ──────────────────────────────────────────────
+    /// The PDF object structure or a content stream is damaged.
+    #[error("could not read the PDF: {0}")]
+    PdfParseError(String),
+
+    /// The PDF is encrypted and cannot be read.
+    #[error("PDF is encrypted")]
+    PdfEncrypted,
+
+    /// A PDF could not be written.
+    #[error("could not write the PDF: {0}")]
+    PdfWriteError(String),
+
     // ── Geometry ─────────────────────────────────────────────────
     /// Operation requires at least one command but the geometry is empty.
     #[error("geometry is empty")]
@@ -202,6 +215,11 @@ impl From<RaygeoError> for pyo3::PyErr {
             }
             RaygeoError::CdrParseError(_) => {
                 PyErr::new::<CdrParseError, _>(err.to_string())
+            }
+            RaygeoError::PdfParseError(_)
+            | RaygeoError::PdfEncrypted
+            | RaygeoError::PdfWriteError(_) => {
+                PyValueError::new_err(err.to_string())
             }
             RaygeoError::NestingError(_)
             | RaygeoError::ImageError(_)
