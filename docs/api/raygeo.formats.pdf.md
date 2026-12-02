@@ -26,10 +26,11 @@ sidebar_label: raygeo.formats.pdf
 Reads the painted path geometry of a PDF page without a rasterizer or an external PDF library. Text
 is converted to glyph outlines with the file's embedded fonts (or the closest system font when none
 is embedded); images, fills and stroke widths are ignored. The result is the centre-line geometry of
-every painted path, in PDF points with the origin at the page's bottom-left corner.
+every painted path, in PDF points, Y-up, in the frame of the page as it is displayed: its crop box
+and rotation are applied, and content outside that page box is not returned.
 
 Optional-content groups (PDF layers) become separate geometries, form XObjects are expanded, and
-encrypted documents are rejected.
+documents that need a password are rejected. What was skipped or cut off is reported as issues.
 
 ## PdfInfo
 
@@ -83,6 +84,35 @@ width_pt: float
 
 First-page width in PDF points.
 
+## PdfIssue
+
+Content the reader skipped or approximated.
+
+### `code`
+
+```python
+code: str
+```
+
+Lower-case identifier of the issue, such as `"dotted_lines"`, for applications that translate it
+themselves.
+
+### `detail`
+
+```python
+detail: Optional[str]
+```
+
+What the issue refers to, such as a font name.
+
+### `message`
+
+```python
+message: str
+```
+
+The issue as an English sentence.
+
 ## PdfLayer
 
 One optional-content group (PDF layer).
@@ -118,7 +148,7 @@ Page height in PDF points.
 ### `issues`
 
 ```python
-issues: list[str]
+issues: list[PdfIssue]
 ```
 
 Content the reader skipped or approximated.
@@ -164,13 +194,13 @@ read_info(data: bytes) -> formats.pdf.PdfInfo
 
 Read the page count, first-page size and title of a PDF.
 
-**Raises:** `ValueError` — When the document is encrypted or damaged.
+**Raises:** `ValueError` — When the document needs a password or is damaged.
 
-| Parameter    | Type                  | Description                         |
-| ------------ | --------------------- | ----------------------------------- |
-| `data`       | `bytes`               | The PDF file's bytes.               |
-| _Returns_    | `formats.pdf.PdfInfo` | The document metadata.              |
-| _Complexity_ |                       | O(n) where n = size of the document |
+| Parameter    | Type                  | Description                                                                 |
+| ------------ | --------------------- | --------------------------------------------------------------------------- |
+| `data`       | `bytes`               | The PDF file's bytes.                                                       |
+| _Returns_    | `formats.pdf.PdfInfo` | The document metadata. The page size is the one the page is displayed with. |
+| _Complexity_ |                       | O(n) where n = size of the document                                         |
 
 ### `read_layers()`
 
@@ -180,7 +210,11 @@ read_layers(data: bytes) -> list[formats.pdf.PdfLayer]
 
 List the optional-content groups (layers) of a PDF.
 
-**Raises:** `ValueError` — When the document is encrypted or damaged.
+**Raises:** `ValueError` — When the document needs a password or is
+
+```
+damaged.
+```
 
 | Parameter    | Type                         | Description                         |
 | ------------ | ---------------------------- | ----------------------------------- |
@@ -196,21 +230,22 @@ read_page_geometry(data: bytes, page_index: int = 0) -> formats.pdf.PdfPage
 
 Extract the painted path geometry of one PDF page.
 
-Coordinates are in PDF points, Y-up, with the page's bottom-left corner at the origin. Text, images
-and fills are ignored.
+Coordinates are in PDF points, Y-up, in the frame of the page as it is displayed: its crop box and
+rotation are applied, and content outside the page is not returned. Text is converted to glyph
+outlines; images, fills and stroke widths are ignored.
 
-**Raises:** `ValueError` — When the document is encrypted, damaged, or
+**Raises:** `ValueError` — When the document needs a password, is damaged,
 
 ```
-the page does not exist.
+or the page does not exist.
 ```
 
-| Parameter    | Type                  | Description                                                                         |
-| ------------ | --------------------- | ----------------------------------------------------------------------------------- |
-| `data`       | `bytes`               | The PDF file's bytes.                                                               |
-| `page_index` | `int = 0`             | Zero-based page index. Defaults to the first page.                                  |
-| _Returns_    | `formats.pdf.PdfPage` | Page size, one geometry per optional-content layer and notes about skipped content. |
-| _Complexity_ |                       | O(n) where n = size of the page's content streams                                   |
+| Parameter    | Type                  | Description                                                                                        |
+| ------------ | --------------------- | -------------------------------------------------------------------------------------------------- |
+| `data`       | `bytes`               | The PDF file's bytes.                                                                              |
+| `page_index` | `int = 0`             | Zero-based page index. Defaults to the first page.                                                 |
+| _Returns_    | `formats.pdf.PdfPage` | Page size, one geometry per optional-content layer, and notes about skipped or incomplete content. |
+| _Complexity_ |                       | O(n) where n = size of the page's content streams                                                  |
 
 ### `write_image_page()`
 

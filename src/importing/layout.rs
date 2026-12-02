@@ -10,7 +10,6 @@ use crate::geo::types::Rect;
 
 use super::{
     ImportSpec, LayerGeometry, LayerImportMode, LayoutItem, ParsedDocument,
-    VectorizedDocument,
 };
 
 /// Computes the layout items for a parsed document.
@@ -21,19 +20,17 @@ use super::{
 /// item instead.
 pub fn calculate_layout(
     parsed: &ParsedDocument,
-    _vectorized: &VectorizedDocument,
     spec: &ImportSpec,
 ) -> Vec<LayoutItem> {
-    let split = spec.layer_import_mode != LayerImportMode::Flatten;
-    if split {
-        let active = spec.active_layer_ids.as_ref();
+    let active = spec.active_layer_ids.as_ref();
+    let selected: Vec<&LayerGeometry> = parsed
+        .layers
+        .iter()
+        .filter(|layer| is_selected(layer, active))
+        .collect();
+    if spec.layer_import_mode != LayerImportMode::Flatten {
         let mut items = Vec::new();
-        for layer in &parsed.layers {
-            if let Some(active) = active {
-                if !active.contains(&layer.layer_id) {
-                    continue;
-                }
-            }
+        for layer in &selected {
             items.push(calculate_layout_item(
                 layer.content_bounds,
                 parsed,
@@ -59,12 +56,19 @@ pub fn calculate_layout(
         }
         items
     } else {
-        let bounds =
-            union_bounds(&parsed.layers).unwrap_or(parsed.document_bounds);
+        let bounds = union_bounds(&selected)
+            .filter(|rect| {
+                rect.max.x - rect.min.x > 0.0 && rect.max.y - rect.min.y > 0.0
+            })
+            .unwrap_or(parsed.document_bounds);
         vec![calculate_layout_item(
             bounds, parsed, None, None, None, None, None, None,
         )]
     }
+}
+
+fn is_selected(layer: &LayerGeometry, active: Option<&Vec<String>>) -> bool {
+    active.is_none_or(|ids| ids.contains(&layer.layer_id))
 }
 
 /// Computes one layout item for a native-coordinate bounding box.
@@ -135,16 +139,20 @@ pub fn calculate_layout_item(
     }
 }
 
-fn union_bounds(layers: &[LayerGeometry]) -> Option<Rect> {
-    let mut layers = layers.iter();
-    let first = layers.next()?;
-    let mut rect = first.content_bounds;
+/// The smallest rectangle containing all given layers' bounds.
+fn union_bounds(layers: &[&LayerGeometry]) -> Option<Rect> {
+    let mut bounds: Option<Rect> = None;
     for layer in layers {
-        let bounds = layer.content_bounds;
-        rect.min.x = rect.min.x.min(bounds.min.x);
-        rect.min.y = rect.min.y.min(bounds.min.y);
-        rect.max.x = rect.max.x.max(bounds.max.x);
-        rect.max.y = rect.max.y.max(bounds.max.y);
+        let rect = layer.content_bounds;
+        bounds = Some(match bounds {
+            None => rect,
+            Some(current) => Rect::new(
+                current.min.x.min(rect.min.x),
+                current.min.y.min(rect.min.y),
+                current.max.x.max(rect.max.x),
+                current.max.y.max(rect.max.y),
+            ),
+        });
     }
-    Some(rect)
+    bounds
 }

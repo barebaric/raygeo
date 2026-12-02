@@ -1,13 +1,15 @@
 //! The PDF import through the generic pipeline.
 
-use crate::formats::pdf::{self, POINTS_TO_MM};
+use crate::error::RaygeoError;
+use crate::formats::pdf::{self, PdfIssue, POINTS_TO_MM};
 use crate::geo::geometry::Geometry;
 use crate::geo::types::Rect;
 
 use super::layout;
 use super::{
-    ImportManifest, ImportMode, ImportResult, ImportSpec, LayerGeometry,
-    LayerImportMode, LayerInfo, ParsedDocument, VectorizedDocument,
+    ImportManifest, ImportMode, ImportNotice, ImportResult, ImportSpec,
+    LayerGeometry, LayerImportMode, LayerInfo, ParsedDocument,
+    VectorizedDocument,
 };
 
 /// The virtual layer id used for content that has no source layer.
@@ -17,13 +19,13 @@ pub(crate) fn import(data: &[u8], spec: &ImportSpec) -> ImportResult {
     let info = match pdf::read_info(data) {
         Ok(info) => info,
         Err(error) => {
-            return ImportResult::failure(error.to_string());
+            return ImportResult::failure(code_of(&error), error.to_string());
         }
     };
     let layers = match pdf::read_layers(data) {
         Ok(layers) => layers,
         Err(error) => {
-            return ImportResult::failure(error.to_string());
+            return ImportResult::failure(code_of(&error), error.to_string());
         }
     };
 
@@ -45,36 +47,40 @@ pub(crate) fn import(data: &[u8], spec: &ImportSpec) -> ImportResult {
         title: info.title,
         ..ImportManifest::default()
     };
+    let stopped = |errors| ImportResult {
+        manifest: manifest.clone(),
+        parsed: None,
+        vectorized: None,
+        layout: Vec::new(),
+        warnings: Vec::new(),
+        errors,
+    };
 
     if spec.mode == ImportMode::Trace {
-        return ImportResult {
-            manifest,
-            parsed: None,
-            vectorized: None,
-            layout: Vec::new(),
-            warnings: Vec::new(),
-            errors: vec![
-                "PDF trace vectorization is not part of the format reader"
-                    .to_string(),
-            ],
-        };
+        return stopped(vec![ImportNotice::new(
+            "trace_unsupported",
+            "PDF trace vectorization is not part of the format reader",
+        )]);
+    }
+    if info.page_count == 0 {
+        return stopped(vec![ImportNotice::new(
+            "no_pages",
+            "PDF file contains no pages",
+        )]);
     }
 
     let page = match pdf::read_page_geometry(data, 0) {
         Ok(page) => page,
         Err(error) => {
-            return ImportResult {
-                manifest,
-                parsed: None,
-                vectorized: None,
-                layout: Vec::new(),
-                warnings: Vec::new(),
-                errors: vec![error.to_string()],
-            };
+            return stopped(vec![ImportNotice::new(
+                code_of(&error),
+                error.to_string(),
+            )]);
         }
     };
 
-    let mut warnings = page.issues.clone();
+    let mut warnings: Vec<ImportNotice> =
+        page.issues.iter().map(notice_of).collect();
     let document_bounds = Rect::new(0.0, 0.0, page.width_pt, page.height_pt);
     let world_frame = Rect::new(
         0.0,
@@ -135,14 +141,17 @@ pub(crate) fn import(data: &[u8], spec: &ImportSpec) -> ImportResult {
         page.layers.clone()
     };
     let vectorized = vectorize(&page_layers, spec);
-    let layout_items = layout::calculate_layout(&parsed, &vectorized, spec);
+    let layout_items = layout::calculate_layout(&parsed, spec);
 
     if vectorized
         .geometries_by_layer
         .iter()
         .all(|(_, geometry)| geometry.is_empty())
     {
-        warnings.push("PDF contains no vector geometry".to_string());
+        warnings.push(ImportNotice::new(
+            "no_vector_geometry",
+            "PDF contains no vector geometry",
+        ));
     }
 
     ImportResult {
@@ -152,6 +161,22 @@ pub(crate) fn import(data: &[u8], spec: &ImportSpec) -> ImportResult {
         layout: layout_items,
         warnings,
         errors: Vec::new(),
+    }
+}
+
+/// The notice code of an error from the format reader.
+fn code_of(error: &RaygeoError) -> &'static str {
+    match error {
+        RaygeoError::PdfEncrypted => "encrypted",
+        _ => "import_failed",
+    }
+}
+
+fn notice_of(issue: &PdfIssue) -> ImportNotice {
+    ImportNotice {
+        code: issue.code.as_str().to_string(),
+        detail: issue.detail.clone(),
+        message: issue.message(),
     }
 }
 
@@ -166,10 +191,8 @@ fn vectorize(
         let mut geometries = Vec::new();
         for (name, geometry) in layers {
             let id = name.clone().unwrap_or_else(|| DEFAULT_LAYER.to_string());
-            if let Some(active) = active {
-                if !active.contains(&id) {
-                    continue;
-                }
+            if !is_selected(&id, active) {
+                continue;
             }
             geometries.push((id, geometry.clone()));
         }
@@ -180,10 +203,8 @@ fn vectorize(
         let mut merged = Geometry::new();
         for (name, geometry) in layers {
             let id = name.clone().unwrap_or_else(|| DEFAULT_LAYER.to_string());
-            if let Some(active) = active {
-                if !active.contains(&id) {
-                    continue;
-                }
+            if !is_selected(&id, active) {
+                continue;
             }
             merged.extend(geometry);
         }
@@ -191,4 +212,8 @@ fn vectorize(
             geometries_by_layer: vec![(DEFAULT_LAYER.to_string(), merged)],
         }
     }
+}
+
+fn is_selected(id: &str, active: Option<&Vec<String>>) -> bool {
+    active.is_none_or(|ids| ids.iter().any(|selected| selected == id))
 }

@@ -11,6 +11,8 @@ the layers, and one layout item per resulting workpiece. The result contains pla
 rectangles and affine matrices; the embedding application creates its own document objects from
 them.
 
+Warnings and errors are notices with a stable code, so the embedding application can translate them.
+
 ## ImportManifest
 
 The result of the scan phase.
@@ -18,7 +20,7 @@ The result of the scan phase.
 ### `errors`
 
 ```python
-errors: list[str]
+errors: list[ImportNotice]
 ```
 
 Problems that may prevent a complete import.
@@ -66,7 +68,7 @@ Document title.
 ### `warnings`
 
 ```python
-warnings: list[str]
+warnings: list[ImportNotice]
 ```
 
 Non-critical issues found while scanning.
@@ -80,6 +82,35 @@ How a source is turned into vectors.
 - `PASSTHROUGH` — Use the geometry stored in the file.
 - `TRACE` — Trace a raster representation of the file.
 
+## ImportNotice
+
+A warning or error raised while importing.
+
+### `code`
+
+```python
+code: str
+```
+
+Lower-case identifier of the notice, such as `"no_pages"`, for applications that translate it
+themselves.
+
+### `detail`
+
+```python
+detail: Optional[str]
+```
+
+What the notice refers to, if anything.
+
+### `message`
+
+```python
+message: str
+```
+
+The notice as an English sentence.
+
 ## ImportResult
 
 The complete result of an import.
@@ -87,7 +118,7 @@ The complete result of an import.
 ### `errors`
 
 ```python
-errors: list[str]
+errors: list[ImportNotice]
 ```
 
 Problems that prevented a complete import.
@@ -127,7 +158,7 @@ Vectorized geometry, or `None` when vectorization failed.
 ### `warnings`
 
 ```python
-warnings: list[str]
+warnings: list[ImportNotice]
 ```
 
 Non-critical issues.

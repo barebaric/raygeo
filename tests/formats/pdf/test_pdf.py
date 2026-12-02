@@ -27,6 +27,52 @@ def _pdf(draw, width=100, height=100, title=None):
     return buffer.getvalue()
 
 
+def _raw_pdf(
+    content,
+    mediabox=(0, 0, 200, 200),
+    page_extra=b"",
+    catalog_extra=b"",
+    info=b"",
+):
+    """A minimal one-page PDF with a hand-written content stream."""
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R" + catalog_extra + b">>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1>>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox ["
+        + b" ".join(str(value).encode() for value in mediabox)
+        + b"] /Resources <<>> /Contents 4 0 R "
+        + page_extra
+        + b">>",
+        4: b"<< /Length "
+        + str(len(content)).encode()
+        + b">>\nstream\n"
+        + content
+        + b"\nendstream",
+    }
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = {}
+    for number in sorted(objects):
+        offsets[number] = len(out)
+        out += f"{number} 0 obj\n".encode() + objects[number] + b"\nendobj\n"
+    if info:
+        offsets[5] = len(out)
+        out += b"5 0 obj\n" + info + b"\nendobj\n"
+    xref = len(out)
+    largest = max(offsets) + 1
+    out += f"xref\n0 {largest}\n".encode() + b"0000000000 65535 f \n"
+    for number in range(1, largest):
+        if number in offsets:
+            out += f"{offsets[number]:010d} 00000 n \n".encode()
+        else:
+            out += b"0000000000 65535 f \n"
+    trailer = b"trailer\n<< /Size " + str(largest).encode() + b" /Root 1 0 R"
+    if info:
+        trailer += b" /Info 5 0 R"
+    trailer += b" >>\nstartxref\n" + str(xref).encode() + b"\n%%EOF\n"
+    out += trailer
+    return bytes(out)
+
+
 def test_is_pdf():
     assert is_pdf(_pdf(lambda _: None))
     assert not is_pdf(b"not a pdf")
@@ -165,7 +211,8 @@ def test_text_with_a_base14_font_uses_the_system_font():
     data = (ASSETS / "text-base14.pdf").read_bytes()
     page = read_page_geometry(data)
 
-    assert page.issues == []
+    assert [issue.code for issue in page.issues] == ["font_not_embedded"]
+    assert page.issues[0].detail is not None
     x0, y0, x1, y1 = page.layers[0][1].rect()
     assert 15 <= x0 <= 30
     assert x1 > 80
@@ -216,3 +263,262 @@ def test_write_image_page_supports_grayscale():
 def test_read_page_rejects_missing_page():
     with pytest.raises(ValueError, match="does not exist"):
         read_page_geometry(_pdf(lambda _: None), 3)
+
+
+def _runs_x(commands, y, height, tolerance=0.15):
+    """Visible x intervals of the geometry crossing ``y``, in page space."""
+    pieces = []
+    point = None
+    start = None
+    for command in commands:
+        kind = command[0]
+        if kind == "M":
+            point, start = (command[1], command[2]), (command[1], command[2])
+        elif kind == "L":
+            end = (command[1], command[2])
+            if (
+                point is not None
+                and abs(point[1] - y) < tolerance
+                and abs(end[1] - y) < tolerance
+            ):
+                pieces.append((min(point[0], end[0]), max(point[0], end[0])))
+            point = end
+        elif kind == "B":
+            point = (command[1], command[2])
+        elif kind in ("Z", "C") and start is not None:
+            point = start
+    pieces.sort()
+    merged = []
+    for piece in pieces:
+        if merged and piece[0] <= merged[-1][1] + 0.75:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], piece[1]))
+        else:
+            merged.append(list(piece))
+    return [tuple(piece) for piece in merged]
+
+
+def test_dash_phase_is_measured_from_the_pattern_start():
+    def draw(context):
+        context.set_dash([10, 5], 12)
+        context.move_to(10, 50)
+        context.line_to(190, 50)
+        context.stroke()
+
+    page = read_page_geometry(_pdf(draw, width=200, height=100))
+    runs = _runs_x(page.layers[0][1].to_dict()["commands"], 50, 100)
+    assert runs[0] == (13, 23)
+
+
+def test_odd_dash_pattern_alternates_across_cycles():
+    def draw(context):
+        context.set_dash([3, 2, 1])
+        context.move_to(10, 50)
+        context.line_to(190, 50)
+        context.stroke()
+
+    page = read_page_geometry(_pdf(draw, width=200, height=100))
+    runs = _runs_x(page.layers[0][1].to_dict()["commands"], 50, 100)
+    assert len(runs) == 45
+    assert page.layers[0][1].distance() == pytest.approx(90)
+
+
+def test_fill_only_paths_ignore_the_dash_pattern():
+    def draw(context):
+        context.set_dash([1, 9])
+        context.rectangle(10, 10, 80, 80)
+        context.fill()
+
+    page = read_page_geometry(_pdf(draw))
+    geometry = page.layers[0][1]
+    assert len(geometry.to_dict()["commands"]) == 5
+    assert geometry.is_closed(1e-6)
+
+
+def test_dashed_rectangle_keeps_all_sides():
+    def draw(context):
+        context.set_dash([10, 5])
+        context.rectangle(10, 10, 80, 80)
+        context.stroke()
+
+    page = read_page_geometry(_pdf(draw))
+    geometry = page.layers[0][1]
+    assert geometry.rect() == pytest.approx((10, 10, 90, 90))
+    assert geometry.distance() == pytest.approx(4 * 80 * 2 / 3, rel=0.01)
+
+
+def test_dotted_lines_are_reported_as_skipped():
+    def draw(context):
+        context.set_line_cap(cairo.LINE_CAP_ROUND)
+        context.set_dash([0, 6])
+        context.move_to(10, 50)
+        context.line_to(90, 50)
+        context.stroke()
+
+    page = read_page_geometry(_pdf(draw))
+    assert page.layers[0][1].is_empty()
+    assert [issue.code for issue in page.issues] == ["dotted_lines"]
+
+
+def test_all_zero_dash_draws_a_solid_line():
+    data = _raw_pdf(b"[0 0] 0 d 10 50 m 190 50 l S", mediabox=(0, 0, 200, 100))
+    page = read_page_geometry(data)
+    assert len(page.layers[0][1].to_dict()["commands"]) == 2
+
+
+def test_dash_pattern_from_an_extgstate():
+    data = _raw_pdf(
+        b"/GS1 gs 10 50 m 190 50 l S",
+        mediabox=(0, 0, 200, 100),
+        page_extra=(
+            b"/Resources << /ExtGState << /GS1 << /Type /ExtGState "
+            b"/LW 2 /D [[10 5] 0] >> >> >>"
+        ),
+    )
+    page = read_page_geometry(data)
+    runs = _runs_x(page.layers[0][1].to_dict()["commands"], 50, 100)
+    assert len(runs) == 12
+
+
+def test_close_then_v_continues_from_the_subpath_start():
+    data = _raw_pdf(
+        b"10 10 m 100 100 l h 60 60 100 20 v S", mediabox=(0, 0, 200, 200)
+    )
+    page = read_page_geometry(data)
+    curves = [
+        command
+        for command in page.layers[0][1].to_dict()["commands"]
+        if command[0] == "B"
+    ]
+    assert len(curves) == 1
+    assert curves[0][4] == pytest.approx(10)
+    assert curves[0][5] == pytest.approx(10)
+
+
+def test_content_after_an_unreadable_token_is_recovered():
+    data = _raw_pdf(
+        b"10 10 m @@@ 190 190 l S 10 20 m 190 20 l S",
+        mediabox=(0, 0, 200, 200),
+    )
+    page = read_page_geometry(data)
+    commands = page.layers[0][1].to_dict()["commands"]
+    assert len(commands) == 4
+    issues = {issue.code: issue for issue in page.issues}
+    assert "content_damaged" in issues
+    assert issues["content_damaged"].detail is not None
+    assert "token" in issues["content_damaged"].message
+
+
+def test_form_xobject_is_placed_in_its_layer():
+    def stream(body):
+        return (
+            b"<< /Length "
+            + str(len(body)).encode()
+            + b">>\nstream\n"
+            + body
+            + b"\nendstream"
+        )
+
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] "
+        b"/D << /ON [6 0 R] >> >> >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1>>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources"
+        b" << /XObject << /Fm0 5 0 R >> >> /Contents 4 0 R>>",
+        4: stream(b"/Fm0 Do"),
+        5: b"<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /OC 6 0 R "
+        b"/Length 16>>\nstream\n0 0 m 100 0 l S\nendstream",
+        6: b"<< /Type /OCG /Name (Layer A)>>",
+    }
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = {}
+    for number in sorted(objects):
+        offsets[number] = len(out)
+        out += f"{number} 0 obj\n".encode() + objects[number] + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 7\n0000000000 65535 f \n"
+    for number in range(1, 7):
+        out += f"{offsets[number]:010d} 00000 n \n".encode()
+    out += (
+        b"trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n"
+        + str(xref).encode()
+        + b"\n%%EOF\n"
+    )
+
+    page = read_page_geometry(bytes(out))
+    names = [name for name, _geometry in page.layers]
+    assert names == ["Layer A"]
+
+
+def test_cropbox_resizes_and_clips_the_page():
+    data = _raw_pdf(
+        b"10 10 m 190 190 l S",
+        mediabox=(0, 0, 200, 200),
+        page_extra=b"/CropBox [50 50 150 150] ",
+    )
+    page = read_page_geometry(data)
+    assert page.width_pt == 100
+    assert page.height_pt == 100
+    commands = page.layers[0][1].to_dict()["commands"]
+    assert commands[0][1] == pytest.approx(0)
+    assert commands[1][2] == pytest.approx(100)
+
+
+def test_page_rotation_is_applied():
+    data = _raw_pdf(
+        b"10 50 m 20 50 l S",
+        mediabox=(0, 0, 200, 100),
+        page_extra=b"/Rotate 90 ",
+    )
+    page = read_page_geometry(data)
+    assert (page.width_pt, page.height_pt) == (100, 200)
+    commands = page.layers[0][1].to_dict()["commands"]
+    y_values = [command[2] for command in commands]
+    assert y_values[0] != y_values[1]
+
+
+def test_media_box_origin_moves_content_to_the_displayed_page():
+    data = _raw_pdf(b"110 110 m 190 190 l S", mediabox=(100, 100, 300, 300))
+    page = read_page_geometry(data)
+    assert page.width_pt == 200
+    assert page.layers[0][1].to_dict()["commands"][0][1] == pytest.approx(10)
+
+
+def test_missing_media_box_falls_back_to_letter_with_an_issue():
+    data = _raw_pdf(
+        b"10 10 m 190 190 l S",
+        page_extra=b"/MediaBox null ",
+    )
+    page = read_page_geometry(data)
+    assert page.width_pt == 612
+    assert page.height_pt == 792
+    assert [issue.code for issue in page.issues] == ["page_box_defaulted"]
+
+
+def test_titles_decode_through_the_pdf_encodings():
+    cases = [
+        (b"<FEFF0043007500742013002000AC00300033>", "Cut– ¬03"),
+        (b"<FFFE4300750074002000310030002000AC003000>", "Cut 10 ¬0"),
+        (b"<EFBBBF437574E2809320E282AC2033>", "Cut– € 3"),
+        (b"(Cut\\205Engrave \\240 3)", "Cut–Engrave € 3"),
+    ]
+    for encoded, expected in cases:
+        data = _raw_pdf(
+            b"10 10 m 190 190 l S",
+            info=b"<< /Title " + encoded + b" >>",
+        )
+        assert read_info(data).title == expected, encoded
+
+
+def test_issues_are_structured():
+    def draw(context):
+        context.set_line_cap(cairo.LINE_CAP_ROUND)
+        context.set_dash([0, 6])
+        context.move_to(10, 50)
+        context.line_to(90, 50)
+        context.stroke()
+
+    page = read_page_geometry(_pdf(draw))
+    issue = page.issues[0]
+    assert issue.code == "dotted_lines"
+    assert issue.detail is None
+    assert issue.message

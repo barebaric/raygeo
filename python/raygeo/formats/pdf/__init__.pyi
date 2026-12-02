@@ -3,15 +3,17 @@
 r"""
 PDF vector import and single-image page writing.
 
-Reads the painted path geometry of a PDF page without a rasterizer or
-an external PDF library. Text is converted to glyph outlines with the
-file's embedded fonts (or the closest system font when none is
-embedded); images, fills and stroke widths are ignored. The result is
-the centre-line geometry of every painted path, in PDF points with the
-origin at the page's bottom-left corner.
+Reads the painted path geometry of a PDF page without a rasterizer or an
+external PDF library. Text is converted to glyph outlines with the file's
+embedded fonts (or the closest system font when none is embedded); images,
+fills and stroke widths are ignored. The result is the centre-line geometry
+of every painted path, in PDF points, Y-up, in the frame of the page as it
+is displayed: its crop box and rotation are applied, and content outside
+that page box is not returned.
 
 Optional-content groups (PDF layers) become separate geometries, form
-XObjects are expanded, and encrypted documents are rejected.
+XObjects are expanded, and documents that need a password are rejected.
+What was skipped or cut off is reported as issues.
 """
 
 import builtins
@@ -20,6 +22,7 @@ from raygeo import geo
 import typing
 __all__ = [
     "PdfInfo",
+    "PdfIssue",
     "PdfLayer",
     "PdfPage",
     "is_pdf",
@@ -66,6 +69,28 @@ class PdfInfo:
         """
 
 @typing.final
+class PdfIssue:
+    r"""
+    Content the reader skipped or approximated.
+    """
+    @property
+    def code(self) -> builtins.str:
+        r"""
+        Lower-case identifier of the issue, such as ``"dotted_lines"``,
+        for applications that translate it themselves.
+        """
+    @property
+    def detail(self) -> typing.Optional[builtins.str]:
+        r"""
+        What the issue refers to, such as a font name.
+        """
+    @property
+    def message(self) -> builtins.str:
+        r"""
+        The issue as an English sentence.
+        """
+
+@typing.final
 class PdfLayer:
     r"""
     One optional-content group (PDF layer).
@@ -104,7 +129,7 @@ class PdfPage:
         content outside any optional-content group.
         """
     @property
-    def issues(self) -> builtins.list[builtins.str]:
+    def issues(self) -> builtins.list[PdfIssue]:
         r"""
         Content the reader skipped or approximated.
         """
@@ -122,8 +147,9 @@ def read_info(data: bytes) -> raygeo.formats.pdf.PdfInfo:
     Read the page count, first-page size and title of a PDF.
     
     :param data: The PDF file's bytes.
-    :returns: The document metadata.
-    :raises ValueError: When the document is encrypted or damaged.
+    :returns: The document metadata. The page size is the one the page is
+        displayed with.
+    :raises ValueError: When the document needs a password or is damaged.
     :complexity: O(n) where n = size of the document
     """
 
@@ -133,7 +159,8 @@ def read_layers(data: bytes) -> list[raygeo.formats.pdf.PdfLayer]:
     
     :param data: The PDF file's bytes.
     :returns: The layers in document order.
-    :raises ValueError: When the document is encrypted or damaged.
+    :raises ValueError: When the document needs a password or is
+        damaged.
     :complexity: O(n) where n = size of the document
     """
 
@@ -141,16 +168,18 @@ def read_page_geometry(data: bytes, page_index: int = 0) -> raygeo.formats.pdf.P
     r"""
     Extract the painted path geometry of one PDF page.
     
-    Coordinates are in PDF points, Y-up, with the page's bottom-left
-    corner at the origin. Text, images and fills are ignored.
+    Coordinates are in PDF points, Y-up, in the frame of the page as
+    it is displayed: its crop box and rotation are applied, and content
+    outside the page is not returned. Text is converted to glyph
+    outlines; images, fills and stroke widths are ignored.
     
     :param data: The PDF file's bytes.
     :param page_index: Zero-based page index. Defaults to the first
         page.
-    :returns: Page size, one geometry per optional-content layer and
-        notes about skipped content.
-    :raises ValueError: When the document is encrypted, damaged, or
-        the page does not exist.
+    :returns: Page size, one geometry per optional-content layer, and
+        notes about skipped or incomplete content.
+    :raises ValueError: When the document needs a password, is damaged,
+        or the page does not exist.
     :complexity: O(n) where n = size of the page's content streams
     """
 

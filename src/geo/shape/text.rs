@@ -431,6 +431,23 @@ pub fn glyph_for_char(
     }
 }
 
+/// Map a character code to a glyph id through a font's own character map.
+///
+/// This is the lookup for symbolic fonts, whose codes are not characters:
+/// the font's symbol subtable is used when it has one.
+///
+/// Returns `None` when the font cannot be read or the code is not in the
+/// font.
+pub fn glyph_for_code(
+    font_data: &[u8],
+    face_index: u32,
+    code: u16,
+) -> Option<u16> {
+    let font = FontRef::from_index(font_data, face_index as usize)?;
+    let glyph_id = font.charmap().map(u32::from(code));
+    (glyph_id != 0).then_some(glyph_id)
+}
+
 /// Return a glyph's advance width as a fraction of the em square.
 ///
 /// Returns `None` when the font cannot be read.

@@ -5,9 +5,9 @@ use pyo3_stub_gen::derive::{
 
 use crate::geo::types::Rect;
 use crate::importing::{
-    import_pdf as import_pdf_core, ImportManifest, ImportMode, ImportResult,
-    ImportSpec, LayerGeometry, LayerImportMode, LayerInfo, LayoutItem,
-    ParsedDocument, VectorizedDocument,
+    import_pdf as import_pdf_core, ImportManifest, ImportMode, ImportNotice,
+    ImportResult, ImportSpec, LayerGeometry, LayerImportMode, LayerInfo,
+    LayoutItem, ParsedDocument, VectorizedDocument,
 };
 use crate::python::geo::geometry::Geometry;
 use crate::python::geo::matrix::Matrix;
@@ -23,6 +23,9 @@ document: the source page size and coordinate system, the layers, and one
 layout item per resulting workpiece. The result contains plain geometry,
 rectangles and affine matrices; the embedding application creates its own
 document objects from them.
+
+Warnings and errors are notices with a stable code, so the embedding
+application can translate them.
 ";
 
 /// How a source is turned into vectors.
@@ -176,6 +179,37 @@ impl From<&PyImportSpec> for ImportSpec {
     }
 }
 
+/// A warning or error raised while importing.
+#[gen_stub_pyclass(module = "raygeo.importing")]
+#[pyclass(
+    name = "ImportNotice",
+    skip_from_py_object,
+    module = "raygeo.importing"
+)]
+#[derive(Clone)]
+pub struct PyImportNotice {
+    /// Lower-case identifier of the notice, such as ``"no_pages"``, for
+    /// applications that translate it themselves.
+    #[pyo3(get)]
+    pub code: String,
+    /// What the notice refers to, if anything.
+    #[pyo3(get)]
+    pub detail: Option<String>,
+    /// The notice as an English sentence.
+    #[pyo3(get)]
+    pub message: String,
+}
+
+impl From<ImportNotice> for PyImportNotice {
+    fn from(notice: ImportNotice) -> Self {
+        PyImportNotice {
+            code: notice.code,
+            detail: notice.detail,
+            message: notice.message,
+        }
+    }
+}
+
 /// A layer discovered during the scan phase.
 #[gen_stub_pyclass(module = "raygeo.importing")]
 #[pyclass(name = "LayerInfo", skip_from_py_object, module = "raygeo.importing")]
@@ -230,10 +264,10 @@ pub struct PyImportManifest {
     pub title: Option<String>,
     /// Non-critical issues found while scanning.
     #[pyo3(get)]
-    pub warnings: Vec<String>,
+    pub warnings: Vec<PyImportNotice>,
     /// Problems that may prevent a complete import.
     #[pyo3(get)]
-    pub errors: Vec<String>,
+    pub errors: Vec<PyImportNotice>,
     /// Whether the file does not state a unit.
     #[pyo3(get)]
     pub is_unitless: bool,
@@ -252,8 +286,16 @@ impl From<ImportManifest> for PyImportManifest {
                 .collect(),
             natural_size_mm: manifest.natural_size_mm,
             title: manifest.title,
-            warnings: manifest.warnings,
-            errors: manifest.errors,
+            warnings: manifest
+                .warnings
+                .into_iter()
+                .map(PyImportNotice::from)
+                .collect(),
+            errors: manifest
+                .errors
+                .into_iter()
+                .map(PyImportNotice::from)
+                .collect(),
             is_unitless: manifest.is_unitless,
             has_z_variation: manifest.has_z_variation,
         }
@@ -468,10 +510,10 @@ pub struct PyImportResult {
     pub layout: Vec<PyLayoutItem>,
     /// Non-critical issues.
     #[pyo3(get)]
-    pub warnings: Vec<String>,
+    pub warnings: Vec<PyImportNotice>,
     /// Problems that prevented a complete import.
     #[pyo3(get)]
-    pub errors: Vec<String>,
+    pub errors: Vec<PyImportNotice>,
 }
 
 impl From<ImportResult> for PyImportResult {
@@ -481,8 +523,16 @@ impl From<ImportResult> for PyImportResult {
             parsed: result.parsed.map(PyParsedDocument::from),
             vectorized: result.vectorized.map(PyVectorizedDocument::from),
             layout: result.layout.into_iter().map(PyLayoutItem::from).collect(),
-            warnings: result.warnings,
-            errors: result.errors,
+            warnings: result
+                .warnings
+                .into_iter()
+                .map(PyImportNotice::from)
+                .collect(),
+            errors: result
+                .errors
+                .into_iter()
+                .map(PyImportNotice::from)
+                .collect(),
         }
     }
 }
@@ -538,6 +588,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         vec![
             "ImportManifest",
             "ImportMode",
+            "ImportNotice",
             "ImportResult",
             "ImportSpec",
             "LayerGeometry",
@@ -552,6 +603,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     importing_mod.add_class::<PyImportMode>()?;
     importing_mod.add_class::<PyLayerImportMode>()?;
     importing_mod.add_class::<PyImportSpec>()?;
+    importing_mod.add_class::<PyImportNotice>()?;
     importing_mod.add_class::<PyLayerInfo>()?;
     importing_mod.add_class::<PyImportManifest>()?;
     importing_mod.add_class::<PyLayerGeometry>()?;

@@ -6,8 +6,8 @@ use pyo3_stub_gen::derive::{
 use crate::formats::pdf::{
     is_pdf as is_pdf_core, read_info as read_info_core,
     read_layers as read_layers_core, read_page_geometry as read_page_core,
-    write_image_page as write_image_page_core, PdfInfo, PdfLayer, PdfPage,
-    POINTS_TO_MM,
+    write_image_page as write_image_page_core, PdfInfo, PdfIssue, PdfLayer,
+    PdfPage, POINTS_TO_MM,
 };
 use crate::python::geo::geometry::Geometry;
 
@@ -16,16 +16,49 @@ pyo3_stub_gen::module_doc!("raygeo.formats.pdf", "{}", MODULE_DOC);
 pub(crate) const MODULE_DOC: &str = "\
 PDF vector import and single-image page writing.
 
-Reads the painted path geometry of a PDF page without a rasterizer or
-an external PDF library. Text is converted to glyph outlines with the
-file's embedded fonts (or the closest system font when none is
-embedded); images, fills and stroke widths are ignored. The result is
-the centre-line geometry of every painted path, in PDF points with the
-origin at the page's bottom-left corner.
+Reads the painted path geometry of a PDF page without a rasterizer or an
+external PDF library. Text is converted to glyph outlines with the file's
+embedded fonts (or the closest system font when none is embedded); images,
+fills and stroke widths are ignored. The result is the centre-line geometry
+of every painted path, in PDF points, Y-up, in the frame of the page as it
+is displayed: its crop box and rotation are applied, and content outside
+that page box is not returned.
 
 Optional-content groups (PDF layers) become separate geometries, form
-XObjects are expanded, and encrypted documents are rejected.
+XObjects are expanded, and documents that need a password are rejected.
+What was skipped or cut off is reported as issues.
 ";
+
+/// Content the reader skipped or approximated.
+#[gen_stub_pyclass(module = "raygeo.formats.pdf")]
+#[pyclass(
+    name = "PdfIssue",
+    skip_from_py_object,
+    module = "raygeo.formats.pdf"
+)]
+#[derive(Clone)]
+pub struct PyPdfIssue {
+    /// Lower-case identifier of the issue, such as ``"dotted_lines"``,
+    /// for applications that translate it themselves.
+    #[pyo3(get)]
+    pub code: String,
+    /// What the issue refers to, such as a font name.
+    #[pyo3(get)]
+    pub detail: Option<String>,
+    /// The issue as an English sentence.
+    #[pyo3(get)]
+    pub message: String,
+}
+
+impl From<PdfIssue> for PyPdfIssue {
+    fn from(issue: PdfIssue) -> Self {
+        PyPdfIssue {
+            code: issue.code.as_str().to_string(),
+            detail: issue.detail.clone(),
+            message: issue.message(),
+        }
+    }
+}
 
 /// Metadata of a PDF document.
 #[gen_stub_pyclass(module = "raygeo.formats.pdf")]
@@ -115,7 +148,7 @@ pub struct PyPdfPage {
     pub layers: Vec<(Option<String>, Geometry)>,
     /// Content the reader skipped or approximated.
     #[pyo3(get)]
-    pub issues: Vec<String>,
+    pub issues: Vec<PyPdfIssue>,
 }
 
 impl From<PdfPage> for PyPdfPage {
@@ -128,7 +161,7 @@ impl From<PdfPage> for PyPdfPage {
                 .into_iter()
                 .map(|(name, geometry)| (name, Geometry { inner: geometry }))
                 .collect(),
-            issues: page.issues,
+            issues: page.issues.into_iter().map(PyPdfIssue::from).collect(),
         }
     }
 }
@@ -160,11 +193,12 @@ fn py_is_pdf(data: &[u8]) -> bool {
     def read_info(data: bytes) -> raygeo.formats.pdf.PdfInfo:
         """Read the page count, first-page size and title of a PDF.
 
-        :param data: The PDF file's bytes.
-        :returns: The document metadata.
-        :raises ValueError: When the document is encrypted or damaged.
-        :complexity: O(n) where n = size of the document
-        """
+    :param data: The PDF file's bytes.
+    :returns: The document metadata. The page size is the one the page is
+        displayed with.
+    :raises ValueError: When the document needs a password or is damaged.
+    :complexity: O(n) where n = size of the document
+    """
 "#,
     module = "raygeo.formats.pdf"
 )]
@@ -183,7 +217,8 @@ fn py_read_info(data: &[u8]) -> PyResult<PyPdfInfo> {
 
         :param data: The PDF file's bytes.
         :returns: The layers in document order.
-        :raises ValueError: When the document is encrypted or damaged.
+        :raises ValueError: When the document needs a password or is
+            damaged.
         :complexity: O(n) where n = size of the document
         """
 "#,
@@ -208,16 +243,18 @@ fn py_read_layers(data: &[u8]) -> PyResult<Vec<PyPdfLayer>> {
     ) -> raygeo.formats.pdf.PdfPage:
         """Extract the painted path geometry of one PDF page.
 
-        Coordinates are in PDF points, Y-up, with the page's bottom-left
-        corner at the origin. Text, images and fills are ignored.
+        Coordinates are in PDF points, Y-up, in the frame of the page as
+        it is displayed: its crop box and rotation are applied, and content
+        outside the page is not returned. Text is converted to glyph
+        outlines; images, fills and stroke widths are ignored.
 
         :param data: The PDF file's bytes.
         :param page_index: Zero-based page index. Defaults to the first
             page.
-        :returns: Page size, one geometry per optional-content layer and
-            notes about skipped content.
-        :raises ValueError: When the document is encrypted, damaged, or
-            the page does not exist.
+        :returns: Page size, one geometry per optional-content layer, and
+            notes about skipped or incomplete content.
+        :raises ValueError: When the document needs a password, is damaged,
+            or the page does not exist.
         :complexity: O(n) where n = size of the page's content streams
         """
 "#,
@@ -292,6 +329,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pdf_mod.add(
         "__all__",
         vec![
+            "PdfIssue",
             "PdfInfo",
             "PdfLayer",
             "PdfPage",
@@ -304,6 +342,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ],
     )?;
     pdf_mod.add("POINTS_TO_MM", POINTS_TO_MM)?;
+    pdf_mod.add_class::<PyPdfIssue>()?;
     pdf_mod.add_class::<PyPdfInfo>()?;
     pdf_mod.add_class::<PyPdfLayer>()?;
     pdf_mod.add_class::<PyPdfPage>()?;

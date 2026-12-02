@@ -1,27 +1,25 @@
 //! Dash-pattern expansion for PDF paths.
 //!
 //! PDF stores a path undashed and applies the dash pattern when it is
-//! stroked. The importer expands the pattern into separate line and
-//! cubic segments so the result contains the geometry the document
-//! actually draws.
+//! stroked. The reader expands the pattern into separate line and cubic
+//! segments so the result contains the geometry the document actually
+//! draws.
 
 use crate::geo::geometry::Geometry;
+use crate::geo::types::Point3D;
 
 /// One command of one PDF subpath, in page coordinates.
 #[derive(Clone, Debug)]
 pub(crate) enum PathCommand {
-    Move((f64, f64)),
-    Line((f64, f64)),
+    Move(Point),
+    Line(Point),
     Cubic {
-        control1: (f64, f64),
-        control2: (f64, f64),
-        to: (f64, f64),
+        control1: Point,
+        control2: Point,
+        to: Point,
     },
     Close,
 }
-
-/// One visible piece of a dashed cubic curve: start, two controls, end.
-type DashedCubic = ((f64, f64), (f64, f64), (f64, f64), (f64, f64));
 
 /// One subpath of a PDF path.
 #[derive(Clone, Debug, Default)]
@@ -30,7 +28,7 @@ pub(crate) struct SubPath {
 }
 
 impl SubPath {
-    pub fn start_point(&self) -> Option<(f64, f64)> {
+    pub fn start_point(&self) -> Option<Point> {
         match self.commands.first() {
             Some(PathCommand::Move(point)) => Some(*point),
             _ => None,
@@ -38,21 +36,133 @@ impl SubPath {
     }
 }
 
-/// Emits a subpath into `geometry`, expanding dashes when needed.
-pub(crate) fn emit(
-    geometry: &mut Geometry,
-    subpath: &SubPath,
-    pattern: &[f64],
+/// Where a path continues within the dash pattern.
+#[derive(Clone, Copy, Debug)]
+struct Cursor {
+    position: f64,
+}
+
+/// A dash pattern in page units, ready to be applied to strokes.
+#[derive(Debug)]
+pub(crate) struct Dash {
+    elements: Vec<f64>,
+    /// Start distance of each element, followed by the pattern's length.
+    offsets: Vec<f64>,
+    total: f64,
+    /// Offset into the pattern where each subpath begins.
     phase: f64,
-) {
-    if pattern.is_empty() {
-        emit_solid(geometry, subpath);
-    } else {
-        emit_dashed(geometry, subpath, pattern, phase);
+    /// The pattern contains dashes of zero length, which draw dots.
+    pub dotted: bool,
+}
+
+type Point = (f64, f64);
+
+/// Start, first control point, second control point and end of a cubic.
+type Curve = (Point, Point, Point, Point);
+
+/// Pieces shorter than this are not drawn.
+const MINIMUM_PIECE: f64 = 1e-6;
+
+/// Upper bound on the pattern steps taken for one path segment.
+const MAX_STEPS: usize = 1_000_000;
+
+/// Points closer than this are joined without a new move.
+const JOIN_TOLERANCE: f64 = 0.01;
+
+impl Dash {
+    /// Prepares a pattern with its phase.
+    ///
+    /// A pattern with an odd number of elements is doubled first, so that
+    /// dash and gap keep alternating when the pattern repeats; this is how
+    /// the on/off sequence of the spec continues across cycles.
+    ///
+    /// Returns `None` when the line is solid: the pattern is empty or none
+    /// of its elements is positive.
+    pub(crate) fn new(mut elements: Vec<f64>, phase: f64) -> Option<Self> {
+        elements.retain(|element| element.is_finite());
+        if elements.iter().all(|element| *element <= 0.0) {
+            return None;
+        }
+        if elements.len() % 2 == 1 {
+            let doubled = elements.clone();
+            elements.extend(doubled);
+        }
+        let dotted = elements
+            .iter()
+            .enumerate()
+            .any(|(index, element)| index.is_multiple_of(2) && *element <= 0.0);
+        let mut offsets = vec![0.0];
+        for element in &elements {
+            let end = offsets.last().copied().unwrap_or(0.0) + element.max(0.0);
+            offsets.push(end);
+        }
+        let total = offsets[elements.len()];
+        let phase = if total > 0.0 {
+            phase.rem_euclid(total)
+        } else {
+            0.0
+        };
+        Some(Dash {
+            elements,
+            offsets,
+            total,
+            phase,
+            dotted,
+        })
+    }
+
+    /// The dash or gap that contains a position within the pattern.
+    ///
+    /// Elements of zero length are stepped over.
+    fn element_at(&self, position: f64) -> usize {
+        let mut index = 0;
+        while index + 1 < self.elements.len()
+            && position >= self.offsets[index + 1]
+        {
+            index += 1;
+        }
+        index
+    }
+
+    /// The visible pieces of a path segment of the given length, as
+    /// distances from the segment's start. The cursor advances with the
+    /// segment. At most `limit` pieces are returned.
+    fn intervals(
+        &self,
+        cursor: &mut Cursor,
+        length: f64,
+        limit: usize,
+    ) -> (Vec<(f64, f64)>, bool) {
+        let mut pieces = Vec::new();
+        let mut start = 0.0;
+        let mut position = cursor.position.min(self.total);
+        for _ in 0..MAX_STEPS {
+            if start >= length || pieces.len() >= limit {
+                break;
+            }
+            let index = self.element_at(position);
+            let step = (self.offsets[index + 1] - position).min(length - start);
+            if !step.is_finite() || step <= 0.0 {
+                break;
+            }
+            if index.is_multiple_of(2) && step > MINIMUM_PIECE {
+                pieces.push((start, start + step));
+            }
+            start += step;
+            position += step;
+            if position >= self.total {
+                position = 0.0;
+            }
+        }
+        cursor.position = position;
+        (pieces, start < length)
     }
 }
 
-fn emit_solid(geometry: &mut Geometry, subpath: &SubPath) {
+/// Emits a subpath into `geometry` without dashes.
+///
+/// Returns the number of commands emitted.
+pub(crate) fn emit_solid(geometry: &mut Geometry, subpath: &SubPath) -> usize {
     for command in &subpath.commands {
         match command {
             PathCommand::Move((x, y)) => {
@@ -67,13 +177,9 @@ fn emit_solid(geometry: &mut Geometry, subpath: &SubPath) {
                 to,
             } => {
                 geometry.bezier_to(
-                    crate::geo::types::Point3D::new(
-                        control1.0, control1.1, 0.0,
-                    ),
-                    crate::geo::types::Point3D::new(
-                        control2.0, control2.1, 0.0,
-                    ),
-                    crate::geo::types::Point3D::new(to.0, to.1, 0.0),
+                    Point3D::new(control1.0, control1.1, 0.0),
+                    Point3D::new(control2.0, control2.1, 0.0),
+                    Point3D::new(to.0, to.1, 0.0),
                 );
             }
             PathCommand::Close => {
@@ -81,311 +187,257 @@ fn emit_solid(geometry: &mut Geometry, subpath: &SubPath) {
             }
         }
     }
+    subpath.commands.len()
 }
 
-fn emit_dashed(
+/// Emits a subpath into `geometry`, expanding dashes.
+///
+/// Every subpath starts the pattern at its phase, and the closing segment
+/// of a closed subpath is dashed like any other. At most `limit` commands
+/// are emitted.
+///
+/// Returns the number of commands emitted and whether that limit cut the
+/// expansion short.
+pub(crate) fn emit_dashed(
     geometry: &mut Geometry,
     subpath: &SubPath,
-    pattern: &[f64],
-    phase: f64,
-) {
-    let mut dash_pos = phase;
-    let mut pattern_index = 0usize;
+    dash: &Dash,
+    limit: usize,
+) -> (usize, bool) {
+    let mut emitted = 0;
+    let mut cursor = Cursor {
+        position: dash.phase,
+    };
     let mut current = subpath.start_point();
-    let mut last_end: Option<(f64, f64)> = None;
-
+    let mut last_end: Option<Point> = None;
     for command in &subpath.commands {
-        match command {
+        if emitted >= limit {
+            return (emitted, true);
+        }
+        let budget = (limit - emitted) / 2;
+        let truncated = match command {
             PathCommand::Move(point) => {
-                geometry.move_to(point.0, point.1, 0.0);
-                dash_pos = phase;
-                pattern_index = 0;
                 current = Some(*point);
-                last_end = Some(*point);
+                last_end = None;
+                false
             }
             PathCommand::Line(to) => {
-                let start = match current {
-                    Some(start) => start,
-                    None => continue,
+                let Some(from) = current else {
+                    continue;
                 };
-                for (from, end) in
-                    dash_line(start, *to, pattern, dash_pos, pattern_index)
-                {
-                    append_segment(geometry, &mut last_end, from, end);
+                let (pieces, truncated) =
+                    line_pieces(dash, &mut cursor, from, *to, budget);
+                for piece in pieces {
+                    emitted += append_line(geometry, &mut last_end, piece);
                 }
-                let length = distance(start, *to);
-                let (next_pos, next_index) =
-                    advance_dash(length, pattern, dash_pos, pattern_index);
-                dash_pos = next_pos;
-                pattern_index = next_index;
                 current = Some(*to);
+                truncated
             }
             PathCommand::Cubic {
                 control1,
                 control2,
                 to,
             } => {
-                let start = match current {
-                    Some(start) => start,
-                    None => continue,
+                let Some(from) = current else {
+                    continue;
                 };
-                for (from, c1, c2, end) in dash_cubic(
-                    start,
-                    *control1,
-                    *control2,
-                    *to,
-                    pattern,
-                    dash_pos,
-                    pattern_index,
-                ) {
-                    append_cubic(geometry, &mut last_end, from, c1, c2, end);
+                let curve = (from, *control1, *control2, *to);
+                let (pieces, truncated) =
+                    curve_pieces(dash, &mut cursor, curve, budget);
+                for piece in pieces {
+                    emitted += append_curve(geometry, &mut last_end, piece);
                 }
-                let length =
-                    cubic_arc_length(start, *control1, *control2, *to, 20);
-                let (next_pos, next_index) =
-                    advance_dash(length, pattern, dash_pos, pattern_index);
-                dash_pos = next_pos;
-                pattern_index = next_index;
                 current = Some(*to);
+                truncated
             }
             PathCommand::Close => {
-                if let Some(_end) = last_end {
-                    geometry.close_path();
+                let start = subpath.start_point();
+                let mut truncated = false;
+                if let (Some(from), Some(start)) = (current, start) {
+                    let (pieces, cut) =
+                        line_pieces(dash, &mut cursor, from, start, budget);
+                    for piece in pieces {
+                        emitted += append_line(geometry, &mut last_end, piece);
+                    }
+                    truncated = cut;
                 }
-                current = subpath.start_point();
-                last_end = current;
+                current = start;
+                truncated
             }
+        };
+        if truncated {
+            return (emitted, true);
         }
     }
+    (emitted, false)
 }
 
-fn append_segment(
-    geometry: &mut Geometry,
-    last_end: &mut Option<(f64, f64)>,
-    from: (f64, f64),
-    to: (f64, f64),
-) {
-    let needs_move = match *last_end {
-        Some(end) => distance(end, from) > 0.01,
-        None => true,
-    };
-    if needs_move {
-        geometry.move_to(from.0, from.1, 0.0);
+/// The visible pieces of a straight segment, and whether the piece limit
+/// cut them short.
+fn line_pieces(
+    dash: &Dash,
+    cursor: &mut Cursor,
+    from: Point,
+    to: Point,
+    limit: usize,
+) -> (Vec<(Point, Point)>, bool) {
+    let length = distance(from, to);
+    if length <= 0.0 {
+        return (Vec::new(), false);
     }
-    geometry.line_to(to.0, to.1, 0.0);
-    *last_end = Some(to);
+    let (pieces, truncated) = dash.intervals(cursor, length, limit);
+    let pieces = pieces
+        .into_iter()
+        .map(|(start, end)| {
+            (lerp(from, to, start / length), lerp(from, to, end / length))
+        })
+        .collect();
+    (pieces, truncated)
 }
 
-fn append_cubic(
+/// The visible pieces of a cubic segment, and whether the piece limit cut
+/// them short.
+fn curve_pieces(
+    dash: &Dash,
+    cursor: &mut Cursor,
+    curve: Curve,
+    limit: usize,
+) -> (Vec<Curve>, bool) {
+    let lengths = arc_lengths(curve);
+    let length = lengths.last().copied().unwrap_or(0.0);
+    if length <= 0.0 {
+        return (Vec::new(), false);
+    }
+    let (pieces, truncated) = dash.intervals(cursor, length, limit);
+    let pieces = pieces
+        .into_iter()
+        .filter_map(|(start, end)| {
+            let from = parameter_for_length(&lengths, start);
+            let to = parameter_for_length(&lengths, end);
+            (to - from > 1e-9).then(|| sub_curve(curve, from, to))
+        })
+        .collect();
+    (pieces, truncated)
+}
+
+fn append_line(
     geometry: &mut Geometry,
-    last_end: &mut Option<(f64, f64)>,
-    from: (f64, f64),
-    control1: (f64, f64),
-    control2: (f64, f64),
-    to: (f64, f64),
-) {
-    let needs_move = match *last_end {
-        Some(end) => distance(end, from) > 0.01,
-        None => true,
-    };
-    if needs_move {
-        geometry.move_to(from.0, from.1, 0.0);
+    last_end: &mut Option<Point>,
+    piece: (Point, Point),
+) -> usize {
+    let mut emitted = 0;
+    if starts_new_contour(last_end, piece.0) {
+        geometry.move_to(piece.0 .0, piece.0 .1, 0.0);
+        emitted += 1;
+    }
+    geometry.line_to(piece.1 .0, piece.1 .1, 0.0);
+    *last_end = Some(piece.1);
+    emitted + 1
+}
+
+fn append_curve(
+    geometry: &mut Geometry,
+    last_end: &mut Option<Point>,
+    piece: Curve,
+) -> usize {
+    let mut emitted = 0;
+    if starts_new_contour(last_end, piece.0) {
+        geometry.move_to(piece.0 .0, piece.0 .1, 0.0);
+        emitted += 1;
     }
     geometry.bezier_to(
-        crate::geo::types::Point3D::new(control1.0, control1.1, 0.0),
-        crate::geo::types::Point3D::new(control2.0, control2.1, 0.0),
-        crate::geo::types::Point3D::new(to.0, to.1, 0.0),
+        Point3D::new(piece.1 .0, piece.1 .1, 0.0),
+        Point3D::new(piece.2 .0, piece.2 .1, 0.0),
+        Point3D::new(piece.3 .0, piece.3 .1, 0.0),
     );
-    *last_end = Some(to);
+    *last_end = Some(piece.3);
+    emitted + 1
 }
 
-/// Returns the visible line pieces of one dashed line.
-fn dash_line(
-    from: (f64, f64),
-    to: (f64, f64),
-    pattern: &[f64],
-    dash_pos: f64,
-    pattern_index: usize,
-) -> Vec<((f64, f64), (f64, f64))> {
-    let length = distance(from, to);
-    if length < 0.001 {
-        return Vec::new();
-    }
-    let dx = (to.0 - from.0) / length;
-    let dy = (to.1 - from.1) / length;
-    let mut segments = Vec::new();
-    let mut position = 0.0;
-    let mut remaining = pattern[pattern_index] - dash_pos;
-    let mut index = pattern_index;
-    let mut is_on = index.is_multiple_of(2);
-
-    while position < length {
-        if remaining <= 1e-6 {
-            index = (index + 1) % pattern.len();
-            is_on = !is_on;
-            remaining = pattern[index];
-        }
-        let segment_length = remaining.min(length - position);
-        if is_on {
-            let start = (from.0 + dx * position, from.1 + dy * position);
-            let end = (
-                from.0 + dx * (position + segment_length),
-                from.1 + dy * (position + segment_length),
-            );
-            segments.push((start, end));
-        }
-        position += segment_length;
-        remaining -= segment_length;
-    }
-    segments
+/// Whether a piece needs a move before it, because the previous piece
+/// ended elsewhere.
+fn starts_new_contour(last_end: &Option<Point>, start: Point) -> bool {
+    last_end
+        .map(|end| distance(end, start) > JOIN_TOLERANCE)
+        .unwrap_or(true)
 }
 
-/// Advances a dash cursor by `length` along the pattern.
-fn advance_dash(
-    length: f64,
-    pattern: &[f64],
-    dash_pos: f64,
-    pattern_index: usize,
-) -> (f64, usize) {
-    if pattern.is_empty() {
-        return (0.0, 0);
-    }
-    let mut position = dash_pos + length;
-    let mut index = pattern_index;
-    while position >= pattern[index] {
-        position -= pattern[index];
-        index = (index + 1) % pattern.len();
-    }
-    (position, index)
-}
-
-/// Returns the visible pieces of one dashed cubic curve.
-fn dash_cubic(
-    start: (f64, f64),
-    control1: (f64, f64),
-    control2: (f64, f64),
-    end: (f64, f64),
-    pattern: &[f64],
-    dash_pos: f64,
-    pattern_index: usize,
-) -> Vec<DashedCubic> {
-    let total_length = cubic_arc_length(start, control1, control2, end, 20);
-    if total_length < 0.001 {
-        return Vec::new();
-    }
-    let steps = 20.max((total_length / 5.0) as usize);
-    let mut arc_lengths = vec![0.0];
-    let mut previous = start;
+/// Sampled cumulative lengths of a cubic curve, one sample per point.
+fn arc_lengths(curve: Curve) -> Vec<f64> {
+    let rough = distance(curve.0, curve.1)
+        + distance(curve.1, curve.2)
+        + distance(curve.2, curve.3);
+    let steps = 20.max((rough / 5.0) as usize).min(MAX_STEPS);
+    let mut lengths = vec![0.0];
+    let mut previous = curve.0;
     for step in 1..=steps {
-        let t = step as f64 / steps as f64;
-        let point = cubic_point(t, start, control1, control2, end);
-        let last = *arc_lengths.last().unwrap_or(&0.0);
-        arc_lengths.push(last + distance(previous, point));
+        let point = cubic_point(step as f64 / steps as f64, curve);
+        lengths.push(lengths[step - 1] + distance(previous, point));
         previous = point;
     }
+    lengths
+}
 
-    let t_for_arc_length = |target: f64| -> f64 {
-        for index in 1..arc_lengths.len() {
-            if arc_lengths[index] >= target {
-                let span = arc_lengths[index] - arc_lengths[index - 1];
-                let fraction = if span > 0.0 {
-                    (target - arc_lengths[index - 1]) / span
-                } else {
-                    0.0
-                };
-                return (index as f64 - 1.0 + fraction) / steps as f64;
-            }
+/// The curve parameter at a distance from the curve's start.
+fn parameter_for_length(lengths: &[f64], target: f64) -> f64 {
+    for (index, &length) in lengths.iter().enumerate().skip(1) {
+        if length >= target {
+            let previous = lengths[index - 1];
+            let span = length - previous;
+            let fraction = if span > 0.0 {
+                (target - previous) / span
+            } else {
+                0.0
+            };
+            return (index as f64 - 1.0 + fraction)
+                / (lengths.len() - 1) as f64;
         }
+    }
+    1.0
+}
+
+/// The part of a cubic curve between two parameters.
+fn sub_curve(curve: Curve, from: f64, to: f64) -> Curve {
+    let right = split(curve, from).1;
+    let span = if from < 1.0 {
+        ((to - from) / (1.0 - from)).clamp(0.0, 1.0)
+    } else {
         1.0
     };
-
-    let mut pieces = Vec::new();
-    let mut position = 0.0;
-    let mut remaining = pattern[pattern_index] - dash_pos;
-    let mut index = pattern_index;
-    let mut is_on = index.is_multiple_of(2);
-
-    while position < total_length {
-        if remaining <= 1e-6 {
-            index = (index + 1) % pattern.len();
-            is_on = !is_on;
-            remaining = pattern[index];
-        }
-        let segment_length = remaining.min(total_length - position);
-        if is_on {
-            let t_start = t_for_arc_length(position);
-            let t_end = t_for_arc_length(position + segment_length);
-            if t_end - t_start >= 0.001 {
-                let from = cubic_point(t_start, start, control1, control2, end);
-                let to = cubic_point(t_end, start, control1, control2, end);
-                let third = (t_end - t_start) / 3.0;
-                let c1 = cubic_point(
-                    t_start + third,
-                    start,
-                    control1,
-                    control2,
-                    end,
-                );
-                let c2 = cubic_point(
-                    t_start + 2.0 * third,
-                    start,
-                    control1,
-                    control2,
-                    end,
-                );
-                pieces.push((from, c1, c2, to));
-            }
-        }
-        position += segment_length;
-        remaining -= segment_length;
-    }
-    pieces
+    split(right, span).0
 }
 
-/// The length of a cubic Bezier curve sampled at `steps` intervals.
-fn cubic_arc_length(
-    start: (f64, f64),
-    control1: (f64, f64),
-    control2: (f64, f64),
-    end: (f64, f64),
-    steps: usize,
-) -> f64 {
-    let mut length = 0.0;
-    let mut previous = start;
-    for step in 1..=steps {
-        let t = step as f64 / steps as f64;
-        let point = cubic_point(t, start, control1, control2, end);
-        length += distance(previous, point);
-        previous = point;
-    }
-    length
+/// Divides a cubic curve at a parameter into its left and right halves.
+fn split(curve: Curve, t: f64) -> (Curve, Curve) {
+    let (p0, p1, p2, p3) = curve;
+    let p01 = lerp(p0, p1, t);
+    let p12 = lerp(p1, p2, t);
+    let p23 = lerp(p2, p3, t);
+    let p012 = lerp(p01, p12, t);
+    let p123 = lerp(p12, p23, t);
+    let middle = lerp(p012, p123, t);
+    ((p0, p01, p012, middle), (middle, p123, p23, p3))
 }
 
-/// One point on a cubic Bezier curve.
-fn cubic_point(
-    t: f64,
-    start: (f64, f64),
-    control1: (f64, f64),
-    control2: (f64, f64),
-    end: (f64, f64),
-) -> (f64, f64) {
-    let t2 = t * t;
-    let t3 = t2 * t;
+fn cubic_point(t: f64, curve: Curve) -> Point {
+    let (p0, p1, p2, p3) = curve;
     let mt = 1.0 - t;
-    let mt2 = mt * mt;
-    let mt3 = mt2 * mt;
     (
-        mt3 * start.0
-            + 3.0 * mt2 * t * control1.0
-            + 3.0 * mt * t2 * control2.0
-            + t3 * end.0,
-        mt3 * start.1
-            + 3.0 * mt2 * t * control1.1
-            + 3.0 * mt * t2 * control2.1
-            + t3 * end.1,
+        mt * mt * mt * p0.0
+            + 3.0 * mt * mt * t * p1.0
+            + 3.0 * mt * t * t * p2.0
+            + t * t * t * p3.0,
+        mt * mt * mt * p0.1
+            + 3.0 * mt * mt * t * p1.1
+            + 3.0 * mt * t * t * p2.1
+            + t * t * t * p3.1,
     )
 }
 
-fn distance(a: (f64, f64), b: (f64, f64)) -> f64 {
+fn lerp(from: Point, to: Point, t: f64) -> Point {
+    (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)
+}
+
+fn distance(a: Point, b: Point) -> f64 {
     (b.0 - a.0).hypot(b.1 - a.1)
 }

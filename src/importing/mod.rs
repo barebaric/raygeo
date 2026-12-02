@@ -88,6 +88,42 @@ pub struct LayerInfo {
     pub feature_count: Option<usize>,
 }
 
+/// A warning or error raised while importing.
+///
+/// Applications that translate notices themselves key them by `code` and
+/// interpolate `detail`; `message` is the complete English sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportNotice {
+    /// Lower-case identifier of the notice, such as `"no_pages"`.
+    pub code: String,
+    /// What the notice refers to, such as a font name.
+    pub detail: Option<String>,
+    /// The notice as an English sentence.
+    pub message: String,
+}
+
+impl ImportNotice {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        ImportNotice {
+            code: code.to_string(),
+            detail: None,
+            message: message.into(),
+        }
+    }
+
+    pub fn with_detail(
+        code: &str,
+        detail: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        ImportNotice {
+            code: code.to_string(),
+            detail: Some(detail.into()),
+            message: message.into(),
+        }
+    }
+}
+
 /// The result of the scan phase.
 #[derive(Clone, Debug, Default)]
 pub struct ImportManifest {
@@ -98,9 +134,9 @@ pub struct ImportManifest {
     /// Document title.
     pub title: Option<String>,
     /// Non-critical issues found while scanning.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<ImportNotice>,
     /// Problems that may prevent a complete import.
-    pub errors: Vec<String>,
+    pub errors: Vec<ImportNotice>,
     /// Whether the file does not state a unit.
     pub is_unitless: bool,
     /// Whether the file's geometry spans several Z levels.
@@ -185,21 +221,21 @@ pub struct ImportResult {
     /// One entry per workpiece to create.
     pub layout: Vec<LayoutItem>,
     /// Non-critical issues.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<ImportNotice>,
     /// Problems that prevented a complete import.
-    pub errors: Vec<String>,
+    pub errors: Vec<ImportNotice>,
 }
 
 impl ImportResult {
     /// A result that failed before any geometry was read.
-    pub fn failure(error: String) -> Self {
+    pub fn failure(code: &str, message: impl Into<String>) -> Self {
         ImportResult {
             manifest: ImportManifest::default(),
             parsed: None,
             vectorized: None,
             layout: Vec::new(),
             warnings: Vec::new(),
-            errors: vec![error],
+            errors: vec![ImportNotice::new(code, message)],
         }
     }
 }

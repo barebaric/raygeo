@@ -9,6 +9,9 @@ document: the source page size and coordinate system, the layers, and one
 layout item per resulting workpiece. The result contains plain geometry,
 rectangles and affine matrices; the embedding application creates its own
 document objects from them.
+
+Warnings and errors are notices with a stable code, so the embedding
+application can translate them.
 """
 
 import builtins
@@ -19,6 +22,7 @@ import typing
 __all__ = [
     "ImportManifest",
     "ImportMode",
+    "ImportNotice",
     "ImportResult",
     "ImportSpec",
     "LayerGeometry",
@@ -51,12 +55,12 @@ class ImportManifest:
         Document title.
         """
     @property
-    def warnings(self) -> builtins.list[builtins.str]:
+    def warnings(self) -> builtins.list[ImportNotice]:
         r"""
         Non-critical issues found while scanning.
         """
     @property
-    def errors(self) -> builtins.list[builtins.str]:
+    def errors(self) -> builtins.list[ImportNotice]:
         r"""
         Problems that may prevent a complete import.
         """
@@ -69,6 +73,28 @@ class ImportManifest:
     def has_z_variation(self) -> builtins.bool:
         r"""
         Whether the file's geometry spans several Z levels.
+        """
+
+@typing.final
+class ImportNotice:
+    r"""
+    A warning or error raised while importing.
+    """
+    @property
+    def code(self) -> builtins.str:
+        r"""
+        Lower-case identifier of the notice, such as ``"no_pages"``, for
+        applications that translate it themselves.
+        """
+    @property
+    def detail(self) -> typing.Optional[builtins.str]:
+        r"""
+        What the notice refers to, if anything.
+        """
+    @property
+    def message(self) -> builtins.str:
+        r"""
+        The notice as an English sentence.
         """
 
 @typing.final
@@ -97,12 +123,12 @@ class ImportResult:
         One entry per workpiece to create.
         """
     @property
-    def warnings(self) -> builtins.list[builtins.str]:
+    def warnings(self) -> builtins.list[ImportNotice]:
         r"""
         Non-critical issues.
         """
     @property
-    def errors(self) -> builtins.list[builtins.str]:
+    def errors(self) -> builtins.list[ImportNotice]:
         r"""
         Problems that prevented a complete import.
         """

@@ -1,18 +1,24 @@
 //! PDF metadata, page boxes and optional-content layers.
 
-use lopdf::{Document, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId, StringFormat};
 
 use crate::error::{RaygeoError, RaygeoResult};
-use crate::geo::geometry::Geometry;
+use crate::geo::matrix::Matrix;
+
+/// Page size assumed for pages without a usable MediaBox (US Letter).
+const DEFAULT_MEDIA_BOX: (f64, f64, f64, f64) = (0.0, 0.0, 612.0, 792.0);
+
+/// Maximum depth of the page tree that is searched for inherited entries.
+const MAX_TREE_DEPTH: usize = 32;
 
 /// Page count, first-page size and title of a PDF.
 #[derive(Clone, Debug, Default)]
 pub struct PdfInfo {
     /// The number of pages in the document.
     pub page_count: usize,
-    /// First-page width in PDF points.
+    /// Width of the first page in PDF points, as displayed.
     pub width_pt: f64,
-    /// First-page height in PDF points.
+    /// Height of the first page in PDF points, as displayed.
     pub height_pt: f64,
     /// The document title from the info dictionary, if any.
     pub title: Option<String>,
@@ -29,48 +35,57 @@ pub struct PdfLayer {
     pub default_active: bool,
 }
 
-/// The geometry one PDF page paints.
-#[derive(Clone, Debug)]
-pub struct PdfPage {
-    /// Page width in PDF points.
-    pub width_pt: f64,
-    /// Page height in PDF points.
-    pub height_pt: f64,
-    /// One geometry per optional-content layer, in painting order.
-    pub layers: Vec<(Option<String>, Geometry)>,
-    /// Content the reader skipped or approximated.
-    pub issues: Vec<String>,
+/// The area of a page that is displayed, and how it is oriented.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageBox {
+    /// The crop box intersected with the media box, in PDF user space as
+    /// `(x0, y0, x1, y1)`.
+    pub crop: (f64, f64, f64, f64),
+    /// Clockwise rotation of the displayed page in degrees.
+    pub rotation: i64,
+    /// The media box was missing or degenerate, so a default was assumed.
+    pub defaulted: bool,
+}
+
+impl PageBox {
+    /// Width and height of the displayed page.
+    pub fn size(&self) -> (f64, f64) {
+        let (x0, y0, x1, y1) = self.crop;
+        if self.rotation % 180 == 0 {
+            (x1 - x0, y1 - y0)
+        } else {
+            (y1 - y0, x1 - x0)
+        }
+    }
+
+    /// Maps PDF user space to the displayed page: the origin moves to the
+    /// bottom-left corner of the crop box, Y points up, and the page's
+    /// rotation is applied.
+    pub fn transform(&self) -> Matrix {
+        let (x0, y0, x1, y1) = self.crop;
+        let values = match self.rotation {
+            90 => [0.0, -1.0, 1.0, 0.0, -y0, x1],
+            180 => [-1.0, 0.0, 0.0, -1.0, x1, y1],
+            270 => [0.0, 1.0, -1.0, 0.0, y1, -x0],
+            _ => [1.0, 0.0, 0.0, 1.0, -x0, -y0],
+        };
+        pdf_matrix(&values)
+    }
 }
 
 /// Loads a PDF document from memory.
+///
+/// Encrypted documents are rejected later, by [`check_encrypted`]: the
+/// parser reports encrypted ones only through the trailer, since it cannot
+/// authenticate them.
 pub(crate) fn load(data: &[u8]) -> RaygeoResult<Document> {
     Document::load_mem(data)
         .map_err(|error| RaygeoError::PdfParseError(error.to_string()))
 }
 
-/// Rejects encrypted documents before they are read.
+/// Rejects documents that still need a password after loading.
 pub(crate) fn check_encrypted(document: &Document) -> RaygeoResult<()> {
-    if document.is_encrypted()
-        || document.was_encrypted()
-        || document.trailer.has(b"Encrypt")
-    {
-        return Err(RaygeoError::PdfEncrypted);
-    }
-    Ok(())
-}
-
-/// Rejects encrypted documents before the object structure is read.
-///
-/// The trailer key is checked on the raw bytes as well: some writers
-/// store the encryption dictionary directly in the trailer, which the
-/// parser does not keep as a trailer entry.
-pub(crate) fn reject_encrypted(data: &[u8]) -> RaygeoResult<()> {
-    let tail_start = data.len().saturating_sub(4096);
-    let tail = &data[tail_start..];
-    if tail
-        .windows(b"/Encrypt".len())
-        .any(|window| window == b"/Encrypt")
-    {
+    if document.is_encrypted() || document.trailer.has(b"Encrypt") {
         return Err(RaygeoError::PdfEncrypted);
     }
     Ok(())
@@ -78,7 +93,6 @@ pub(crate) fn reject_encrypted(data: &[u8]) -> RaygeoResult<()> {
 
 /// Reads metadata and the first-page size.
 pub(crate) fn read_info(data: &[u8]) -> RaygeoResult<PdfInfo> {
-    reject_encrypted(data)?;
     let document = load(data)?;
     check_encrypted(&document)?;
 
@@ -89,17 +103,15 @@ pub(crate) fn read_info(data: &[u8]) -> RaygeoResult<PdfInfo> {
     };
     info.title = document_title(&document);
     if let Some(page_id) = first_page_id(&document) {
-        if let Some(bounds) = media_box(&document, page_id) {
-            info.width_pt = bounds.2 - bounds.0;
-            info.height_pt = bounds.3 - bounds.1;
-        }
+        let (width, height) = page_box(&document, page_id).size();
+        info.width_pt = width;
+        info.height_pt = height;
     }
     Ok(info)
 }
 
 /// Lists the optional-content groups of the document.
 pub(crate) fn read_layers(data: &[u8]) -> RaygeoResult<Vec<PdfLayer>> {
-    reject_encrypted(data)?;
     let document = load(data)?;
     check_encrypted(&document)?;
     Ok(ocg_layers(&document))
@@ -110,28 +122,41 @@ pub(crate) fn first_page_id(document: &Document) -> Option<ObjectId> {
     document.get_pages().into_values().next()
 }
 
-/// The page's media box, following the parent chain.
-pub(crate) fn media_box(
-    document: &Document,
+/// The page box a viewer displays, following inherited `MediaBox`,
+/// `CropBox` and `Rotate` entries up the page tree.
+pub(crate) fn page_box(document: &Document, page_id: ObjectId) -> PageBox {
+    let found = inherited(document, page_id, b"MediaBox")
+        .and_then(|object| rectangle(document, object))
+        .filter(|(x0, y0, x1, y1)| x1 - x0 > 0.0 && y1 - y0 > 0.0);
+    let defaulted = found.is_none();
+    let media = found.unwrap_or(DEFAULT_MEDIA_BOX);
+    let crop = inherited(document, page_id, b"CropBox")
+        .and_then(|object| rectangle(document, object))
+        .map(|crop| intersect(crop, media))
+        .filter(|(x0, y0, x1, y1)| x1 - x0 > 0.0 && y1 - y0 > 0.0)
+        .unwrap_or(media);
+    let rotation = inherited(document, page_id, b"Rotate")
+        .and_then(|object| object.as_i64().ok())
+        .unwrap_or(0)
+        .rem_euclid(360);
+    PageBox {
+        crop,
+        rotation,
+        defaulted,
+    }
+}
+
+/// The value of an inheritable page entry.
+fn inherited<'a>(
+    document: &'a Document,
     page_id: ObjectId,
-) -> Option<(f64, f64, f64, f64)> {
+    key: &[u8],
+) -> Option<&'a Object> {
     let mut current = page_id;
-    for _ in 0..32 {
+    for _ in 0..MAX_TREE_DEPTH {
         let dictionary = document.get_dictionary(current).ok()?;
-        if let Ok(Object::Array(values)) =
-            dictionary.get_deref(b"MediaBox", document)
-        {
-            let numbers: Vec<f64> = values
-                .iter()
-                .filter_map(|value| number_of(document, value))
-                .collect();
-            if numbers.len() == 4 {
-                let x0 = numbers[0].min(numbers[2]);
-                let y0 = numbers[1].min(numbers[3]);
-                let x1 = numbers[0].max(numbers[2]);
-                let y1 = numbers[1].max(numbers[3]);
-                return Some((x0, y0, x1, y1));
-            }
+        if let Ok(object) = dictionary.get(key) {
+            return document.dereference(object).ok().map(|(_, object)| object);
         }
         match dictionary.get(b"Parent") {
             Ok(Object::Reference(parent)) => current = *parent,
@@ -141,13 +166,55 @@ pub(crate) fn media_box(
     None
 }
 
+/// A rectangle in user space as `(x0, y0, x1, y1)`, normalized.
+fn rectangle(
+    document: &Document,
+    object: &Object,
+) -> Option<(f64, f64, f64, f64)> {
+    let values = object.as_array().ok()?;
+    if values.len() != 4 {
+        return None;
+    }
+    let mut numbers = [0.0; 4];
+    for (slot, value) in numbers.iter_mut().zip(values) {
+        *slot = number_of(document, value)?;
+    }
+    Some((
+        numbers[0].min(numbers[2]),
+        numbers[1].min(numbers[3]),
+        numbers[0].max(numbers[2]),
+        numbers[1].max(numbers[3]),
+    ))
+}
+
+fn intersect(
+    inner: (f64, f64, f64, f64),
+    outer: (f64, f64, f64, f64),
+) -> (f64, f64, f64, f64) {
+    (
+        inner.0.max(outer.0),
+        inner.1.max(outer.1),
+        inner.2.min(outer.2),
+        inner.3.min(outer.3),
+    )
+}
+
+/// Builds a matrix from a PDF matrix `[a b c d e f]`.
+pub(crate) fn pdf_matrix(values: &[f64]) -> Matrix {
+    Matrix::from_cols_arrays([
+        [values[0], values[2], values[4]],
+        [values[1], values[3], values[5]],
+        [0.0, 0.0, 1.0],
+    ])
+}
+
 /// The page's resources, following the parent chain.
 pub(crate) fn page_resources(
     document: &Document,
     page_id: ObjectId,
-) -> Option<&lopdf::Dictionary> {
+) -> Option<&Dictionary> {
     let mut current = page_id;
-    for _ in 0..32 {
+    for _ in 0..MAX_TREE_DEPTH {
         let dictionary = document.get_dictionary(current).ok()?;
         if let Ok(Object::Dictionary(resources)) =
             dictionary.get_deref(b"Resources", document)
@@ -273,13 +340,15 @@ fn oc_name_at(
     }
 }
 
-/// Resolves the layer a marked-content property list refers to.
+/// Resolves the layer a marked-content property list or an XObject's `/OC`
+/// entry refers to.
 pub(crate) fn layer_for_property(
     document: &Document,
-    resources: Option<&lopdf::Dictionary>,
+    resources: Option<&Dictionary>,
     property: &Object,
 ) -> Option<String> {
-    match property {
+    let (_, property) = document.dereference(property).ok()?;
+    match &property {
         Object::Name(name) => {
             let resources = resources?;
             let properties =
@@ -290,7 +359,7 @@ pub(crate) fn layer_for_property(
             let object = properties.get_deref(name, document).ok()?;
             oc_name(document, object)
         }
-        Object::Dictionary(_) | Object::Array(_) => oc_name(document, property),
+        Object::Dictionary(_) | Object::Array(_) => oc_name(document, &property),
         _ => None,
     }
 }
@@ -315,24 +384,39 @@ fn document_title(document: &Document) -> Option<String> {
     }
 }
 
-/// Decodes a PDF text string (UTF-16BE with BOM or PDFDocEncoding).
+/// Decodes a PDF text string.
+///
+/// A byte order mark selects UTF-16 (either byte order) or UTF-8. Without
+/// one, the string is in PDFDocEncoding.
 pub(crate) fn pdf_string(bytes: &[u8]) -> String {
-    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
-        let (pairs, _) = bytes[2..].as_chunks::<2>();
-        let units: Vec<u16> =
-            pairs.iter().map(|pair| u16::from_be_bytes(*pair)).collect();
-        return String::from_utf16_lossy(&units);
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return decode_utf16(&bytes[2..], true);
     }
-    bytes
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return decode_utf16(&bytes[2..], false);
+    }
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(&bytes[3..]).into_owned();
+    }
+    let object = Object::String(bytes.to_vec(), StringFormat::Literal);
+    lopdf::decode_text_string(&object)
+        .unwrap_or_else(|_| bytes.iter().map(|&byte| byte as char).collect())
+}
+
+fn decode_utf16(bytes: &[u8], big_endian: bool) -> String {
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
         .iter()
-        .map(|byte| {
-            if *byte < 0x80 {
-                *byte as char
+        .map(|pair| {
+            if big_endian {
+                u16::from_be_bytes(*pair)
             } else {
-                char::from(*byte)
+                u16::from_le_bytes(*pair)
             }
         })
-        .collect()
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 /// Extracts a number from a PDF object.

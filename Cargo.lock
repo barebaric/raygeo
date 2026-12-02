@@ -1655,6 +1655,7 @@ dependencies = [
  "serde_json",
  "serialport",
  "sha1",
+ "skrifa",
  "spade",
  "strum",
  "svgtypes",

@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 
 import cairo
 import pytest
@@ -9,6 +10,8 @@ from raygeo.importing import (
     LayerImportMode,
     import_pdf,
 )
+
+ASSETS = Path(__file__).parent.parent / "formats" / "pdf" / "assets"
 
 POINTS_TO_MM = 25.4 / 72
 
@@ -116,7 +119,9 @@ def test_import_pdf_with_no_geometry_reports_empty_default_layer():
     assert geometries["__default__"].is_empty()
     assert len(result.layout) == 1
     assert result.layout[0].layer_id == "__default__"
-    assert "PDF contains no vector geometry" in result.warnings
+    assert [notice.code for notice in result.warnings] == [
+        "no_vector_geometry"
+    ]
 
 
 def test_import_pdf_includes_text_outlines():
@@ -142,3 +147,44 @@ def test_import_pdf_rejects_invalid_data():
     assert result.vectorized is None
     assert result.layout == []
     assert len(result.errors) == 1
+
+
+def test_import_pdf_reports_structured_notices():
+    from pdfbuild_helper import raw_pdf
+
+    result = import_pdf(raw_pdf(b"10 10 m @@@ 190 190 l S"))
+
+    assert result.errors == []
+    assert [notice.code for notice in result.warnings] == ["content_damaged"]
+    assert result.warnings[0].message
+
+
+def test_import_pdf_reports_a_missing_page():
+    from pdfbuild_helper import raw_pdf
+
+    result = import_pdf(raw_pdf(b"", pages=0))
+
+    assert result.parsed is None
+    assert [notice.code for notice in result.errors] == ["no_pages"]
+
+
+def test_import_pdf_flatten_honors_the_layer_filter():
+    data = (ASSETS / "layers.pdf").read_bytes()
+
+    everything = import_pdf(
+        data, ImportSpec(layer_import_mode=LayerImportMode.FLATTEN)
+    )
+    merged = import_pdf(
+        data,
+        ImportSpec(
+            active_layer_ids=["Layer A"],
+            layer_import_mode=LayerImportMode.FLATTEN,
+        ),
+    )
+
+    all_commands = dict(everything.vectorized.geometries_by_layer)[
+        "__default__"
+    ].rect()
+    layer_a = dict(merged.vectorized.geometries_by_layer)["__default__"].rect()
+    assert layer_a[1] == pytest.approx(90)
+    assert all_commands[1] == pytest.approx(10)
