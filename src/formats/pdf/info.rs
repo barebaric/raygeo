@@ -359,7 +359,7 @@ pub(crate) fn layer_for_property(
             let object = properties.get_deref(name, document).ok()?;
             oc_name(document, object)
         }
-        Object::Dictionary(_) | Object::Array(_) => oc_name(document, &property),
+        Object::Dictionary(_) | Object::Array(_) => oc_name(document, property),
         _ => None,
     }
 }
