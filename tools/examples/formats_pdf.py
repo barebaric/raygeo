@@ -4,7 +4,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 
-from raygeo.formats.pdf import read_page_geometry
+from raygeo.formats.pdf.content import read_page_geometry
 from tools.plot import plot_geometry
 
 ASSETS = (

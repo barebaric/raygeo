@@ -48,19 +48,19 @@ pub(crate) fn wrap_cff(program: &[u8]) -> Option<Vec<u8>> {
     let (_names, offset) = read_index(program, header_size)?;
     let (top_dictionaries, _offset) = read_index(program, offset)?;
     let top = *top_dictionaries.first()?;
-    let charstrings = dictionary_integers(top, &CHAR_STRINGS)?;
+    let charstrings = read_dictionary_integers(top, &CHAR_STRINGS)?;
     let charstrings = usize::try_from(*charstrings.first()?).ok()?;
     let (charstrings, _) = read_index(program, charstrings)?;
     let num_glyphs = u16::try_from(charstrings.len()).ok()?;
-    let units_per_em = dictionary_reals(top, &FONT_MATRIX)
+    let units_per_em = read_dictionary_reals(top, &FONT_MATRIX)
         .first()
         .copied()
         .filter(|scale| *scale > 0.0)
         .map_or(DEFAULT_UNITS_PER_EM, |scale| (1.0 / scale).round() as u16);
 
-    let head = head_table(units_per_em);
-    let hmtx = hmtx_table(num_glyphs);
-    let maxp = maxp_table(num_glyphs);
+    let head = build_head_table(units_per_em);
+    let hmtx = build_hmtx_table(num_glyphs);
+    let maxp = build_maxp_table(num_glyphs);
     Some(assemble(&[
         (b"CFF ", program),
         (b"head", &head),
@@ -71,7 +71,7 @@ pub(crate) fn wrap_cff(program: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `head` table; the units per em are what scales the outlines.
-fn head_table(units_per_em: u16) -> Vec<u8> {
+fn build_head_table(units_per_em: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(54);
     out.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
     out.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
@@ -87,12 +87,12 @@ fn head_table(units_per_em: u16) -> Vec<u8> {
 
 /// `hmtx` table: one zero advance for the first glyph, then left side
 /// bearings only.
-fn hmtx_table(num_glyphs: u16) -> Vec<u8> {
+fn build_hmtx_table(num_glyphs: u16) -> Vec<u8> {
     vec![0; 4 + 2 * usize::from(num_glyphs.saturating_sub(1))]
 }
 
 /// `maxp` table, version 0.5 as used by fonts with PostScript outlines.
-fn maxp_table(num_glyphs: u16) -> Vec<u8> {
+fn build_maxp_table(num_glyphs: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(6);
     out.extend_from_slice(&0x0000_5000_u32.to_be_bytes());
     out.extend_from_slice(&num_glyphs.to_be_bytes());
@@ -173,9 +173,12 @@ fn read_uint(data: &[u8], offset: usize, size: usize) -> Option<usize> {
 }
 
 /// The integer operands of the Top DICT operator.
-fn dictionary_integers(dictionary: &[u8], operator: &[u8]) -> Option<Vec<i32>> {
+fn read_dictionary_integers(
+    dictionary: &[u8],
+    operator: &[u8],
+) -> Option<Vec<i32>> {
     Some(
-        dictionary_operands(dictionary, operator)?
+        read_dictionary_operands(dictionary, operator)?
             .into_iter()
             .filter_map(|operand| operand.integer)
             .collect(),
@@ -183,8 +186,8 @@ fn dictionary_integers(dictionary: &[u8], operator: &[u8]) -> Option<Vec<i32>> {
 }
 
 /// The real operands of the Top DICT operator.
-fn dictionary_reals(dictionary: &[u8], operator: &[u8]) -> Vec<f64> {
-    dictionary_operands(dictionary, operator)
+fn read_dictionary_reals(dictionary: &[u8], operator: &[u8]) -> Vec<f64> {
+    read_dictionary_operands(dictionary, operator)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|operand| operand.real)
@@ -199,7 +202,7 @@ struct Operand {
 }
 
 /// The operands of the DICT operator.
-fn dictionary_operands(
+fn read_dictionary_operands(
     dictionary: &[u8],
     operator: &[u8],
 ) -> Option<Vec<Operand>> {

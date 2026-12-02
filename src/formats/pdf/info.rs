@@ -8,7 +8,7 @@ use crate::geo::matrix::Matrix;
 /// Page size assumed for pages without a usable MediaBox (US Letter).
 const DEFAULT_MEDIA_BOX: (f64, f64, f64, f64) = (0.0, 0.0, 612.0, 792.0);
 
-/// Maximum depth of the page tree that is searched for inherited entries.
+/// Maximum depth of the page tree that is searched for get_inherited_entry entries.
 const MAX_TREE_DEPTH: usize = 32;
 
 /// Page count, first-page size and title of a PDF.
@@ -69,7 +69,7 @@ impl PageBox {
             270 => [0.0, 1.0, -1.0, 0.0, y1, -x0],
             _ => [1.0, 0.0, 0.0, 1.0, -x0, -y0],
         };
-        pdf_matrix(&values)
+        parse_matrix(&values)
     }
 }
 
@@ -83,6 +83,11 @@ pub(crate) fn load(data: &[u8]) -> RaygeoResult<Document> {
         .map_err(|error| RaygeoError::PdfParseError(error.to_string()))
 }
 
+/// True when the data starts with the PDF file marker.
+pub fn is_pdf(data: &[u8]) -> bool {
+    data.starts_with(b"%PDF-")
+}
+
 /// Rejects documents that still need a password after loading.
 pub(crate) fn check_encrypted(document: &Document) -> RaygeoResult<()> {
     if document.is_encrypted() || document.trailer.has(b"Encrypt") {
@@ -92,7 +97,7 @@ pub(crate) fn check_encrypted(document: &Document) -> RaygeoResult<()> {
 }
 
 /// Reads metadata and the first-page size.
-pub(crate) fn read_info(data: &[u8]) -> RaygeoResult<PdfInfo> {
+pub fn read_info(data: &[u8]) -> RaygeoResult<PdfInfo> {
     let document = load(data)?;
     check_encrypted(&document)?;
 
@@ -101,9 +106,9 @@ pub(crate) fn read_info(data: &[u8]) -> RaygeoResult<PdfInfo> {
         encrypted: false,
         ..PdfInfo::default()
     };
-    info.title = document_title(&document);
-    if let Some(page_id) = first_page_id(&document) {
-        let (width, height) = page_box(&document, page_id).size();
+    info.title = get_document_title(&document);
+    if let Some(page_id) = get_first_page_id(&document) {
+        let (width, height) = get_page_box(&document, page_id).size();
         info.width_pt = width;
         info.height_pt = height;
     }
@@ -111,31 +116,31 @@ pub(crate) fn read_info(data: &[u8]) -> RaygeoResult<PdfInfo> {
 }
 
 /// Lists the optional-content groups of the document.
-pub(crate) fn read_layers(data: &[u8]) -> RaygeoResult<Vec<PdfLayer>> {
+pub fn read_layers(data: &[u8]) -> RaygeoResult<Vec<PdfLayer>> {
     let document = load(data)?;
     check_encrypted(&document)?;
-    Ok(ocg_layers(&document))
+    Ok(collect_ocg_layers(&document))
 }
 
 /// The first page's object id.
-pub(crate) fn first_page_id(document: &Document) -> Option<ObjectId> {
+pub(crate) fn get_first_page_id(document: &Document) -> Option<ObjectId> {
     document.get_pages().into_values().next()
 }
 
-/// The page box a viewer displays, following inherited `MediaBox`,
+/// The page box a viewer displays, following get_inherited_entry `MediaBox`,
 /// `CropBox` and `Rotate` entries up the page tree.
-pub(crate) fn page_box(document: &Document, page_id: ObjectId) -> PageBox {
-    let found = inherited(document, page_id, b"MediaBox")
-        .and_then(|object| rectangle(document, object))
+pub(crate) fn get_page_box(document: &Document, page_id: ObjectId) -> PageBox {
+    let found = get_inherited_entry(document, page_id, b"MediaBox")
+        .and_then(|object| parse_rectangle(document, object))
         .filter(|(x0, y0, x1, y1)| x1 - x0 > 0.0 && y1 - y0 > 0.0);
     let defaulted = found.is_none();
     let media = found.unwrap_or(DEFAULT_MEDIA_BOX);
-    let crop = inherited(document, page_id, b"CropBox")
-        .and_then(|object| rectangle(document, object))
+    let crop = get_inherited_entry(document, page_id, b"CropBox")
+        .and_then(|object| parse_rectangle(document, object))
         .map(|crop| intersect(crop, media))
         .filter(|(x0, y0, x1, y1)| x1 - x0 > 0.0 && y1 - y0 > 0.0)
         .unwrap_or(media);
-    let rotation = inherited(document, page_id, b"Rotate")
+    let rotation = get_inherited_entry(document, page_id, b"Rotate")
         .and_then(|object| object.as_i64().ok())
         .unwrap_or(0)
         .rem_euclid(360);
@@ -147,7 +152,7 @@ pub(crate) fn page_box(document: &Document, page_id: ObjectId) -> PageBox {
 }
 
 /// The value of an inheritable page entry.
-fn inherited<'a>(
+fn get_inherited_entry<'a>(
     document: &'a Document,
     page_id: ObjectId,
     key: &[u8],
@@ -167,7 +172,7 @@ fn inherited<'a>(
 }
 
 /// A rectangle in user space as `(x0, y0, x1, y1)`, normalized.
-fn rectangle(
+fn parse_rectangle(
     document: &Document,
     object: &Object,
 ) -> Option<(f64, f64, f64, f64)> {
@@ -177,7 +182,7 @@ fn rectangle(
     }
     let mut numbers = [0.0; 4];
     for (slot, value) in numbers.iter_mut().zip(values) {
-        *slot = number_of(document, value)?;
+        *slot = parse_number(document, value)?;
     }
     Some((
         numbers[0].min(numbers[2]),
@@ -200,7 +205,7 @@ fn intersect(
 }
 
 /// Builds a matrix from a PDF matrix `[a b c d e f]`.
-pub(crate) fn pdf_matrix(values: &[f64]) -> Matrix {
+pub(crate) fn parse_matrix(values: &[f64]) -> Matrix {
     Matrix::from_cols_arrays([
         [values[0], values[2], values[4]],
         [values[1], values[3], values[5]],
@@ -209,7 +214,7 @@ pub(crate) fn pdf_matrix(values: &[f64]) -> Matrix {
 }
 
 /// The page's resources, following the parent chain.
-pub(crate) fn page_resources(
+pub(crate) fn get_page_resources(
     document: &Document,
     page_id: ObjectId,
 ) -> Option<&Dictionary> {
@@ -230,7 +235,7 @@ pub(crate) fn page_resources(
 }
 
 /// Reads the optional-content groups in document order.
-pub(crate) fn ocg_layers(document: &Document) -> Vec<PdfLayer> {
+pub(crate) fn collect_ocg_layers(document: &Document) -> Vec<PdfLayer> {
     let catalog = match document.catalog() {
         Ok(catalog) => catalog,
         Err(_) => return Vec::new(),
@@ -277,7 +282,7 @@ pub(crate) fn ocg_layers(document: &Document) -> Vec<PdfLayer> {
                 continue;
             }
             seen.push(reference);
-            if let Some(name) = oc_name(document, item) {
+            if let Some(name) = resolve_oc_name(document, item) {
                 let default_active = if off_ids.contains(&reference) {
                     false
                 } else if on_ids.contains(&reference) {
@@ -297,11 +302,14 @@ pub(crate) fn ocg_layers(document: &Document) -> Vec<PdfLayer> {
 
 /// Resolves the display name of an optional-content group or membership
 /// dictionary.
-pub(crate) fn oc_name(document: &Document, object: &Object) -> Option<String> {
-    oc_name_at(document, object, 0)
+pub(crate) fn resolve_oc_name(
+    document: &Document,
+    object: &Object,
+) -> Option<String> {
+    resolve_oc_name_at(document, object, 0)
 }
 
-fn oc_name_at(
+fn resolve_oc_name_at(
     document: &Document,
     object: &Object,
     depth: usize,
@@ -314,14 +322,16 @@ fn oc_name_at(
         Object::Dictionary(dictionary) => {
             if let Ok(value) = dictionary.get_deref(b"Name", document) {
                 if let Ok(bytes) = value.as_str() {
-                    return Some(pdf_string(bytes));
+                    return Some(decode_pdf_string(bytes));
                 }
             }
             if let Ok(Object::Array(items)) =
                 dictionary.get_deref(b"OCGs", document)
             {
                 for item in items {
-                    if let Some(name) = oc_name_at(document, item, depth + 1) {
+                    if let Some(name) =
+                        resolve_oc_name_at(document, item, depth + 1)
+                    {
                         return Some(name);
                     }
                 }
@@ -330,7 +340,9 @@ fn oc_name_at(
         }
         Object::Array(items) => {
             for item in items {
-                if let Some(name) = oc_name_at(document, item, depth + 1) {
+                if let Some(name) =
+                    resolve_oc_name_at(document, item, depth + 1)
+                {
                     return Some(name);
                 }
             }
@@ -342,7 +354,7 @@ fn oc_name_at(
 
 /// Resolves the layer a marked-content property list or an XObject's `/OC`
 /// entry refers to.
-pub(crate) fn layer_for_property(
+pub(crate) fn resolve_layer_for_property(
     document: &Document,
     resources: Option<&Dictionary>,
     property: &Object,
@@ -357,15 +369,17 @@ pub(crate) fn layer_for_property(
                 return None;
             };
             let object = properties.get_deref(name, document).ok()?;
-            oc_name(document, object)
+            resolve_oc_name(document, object)
         }
-        Object::Dictionary(_) | Object::Array(_) => oc_name(document, property),
+        Object::Dictionary(_) | Object::Array(_) => {
+            resolve_oc_name(document, property)
+        }
         _ => None,
     }
 }
 
 /// The document title from the info dictionary.
-fn document_title(document: &Document) -> Option<String> {
+fn get_document_title(document: &Document) -> Option<String> {
     let info = match document.trailer.get(b"Info") {
         Ok(info) => info,
         Err(_) => return None,
@@ -376,7 +390,7 @@ fn document_title(document: &Document) -> Option<String> {
     };
     let title = dictionary.get_deref(b"Title", document).ok()?;
     let bytes = title.as_str().ok()?;
-    let decoded = pdf_string(bytes);
+    let decoded = decode_pdf_string(bytes);
     if decoded.is_empty() {
         None
     } else {
@@ -388,7 +402,7 @@ fn document_title(document: &Document) -> Option<String> {
 ///
 /// A byte order mark selects UTF-16 (either byte order) or UTF-8. Without
 /// one, the string is in PDFDocEncoding.
-pub(crate) fn pdf_string(bytes: &[u8]) -> String {
+pub(crate) fn decode_pdf_string(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFE, 0xFF]) {
         return decode_utf16(&bytes[2..], true);
     }
@@ -420,7 +434,10 @@ fn decode_utf16(bytes: &[u8], big_endian: bool) -> String {
 }
 
 /// Extracts a number from a PDF object.
-pub(crate) fn number_of(document: &Document, object: &Object) -> Option<f64> {
+pub(crate) fn parse_number(
+    document: &Document,
+    object: &Object,
+) -> Option<f64> {
     let (_, object) = document.dereference(object).ok()?;
     match object {
         Object::Integer(value) => Some(*value as f64),

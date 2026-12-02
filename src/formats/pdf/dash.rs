@@ -46,7 +46,7 @@ struct Cursor {
 #[derive(Debug)]
 pub(crate) struct Dash {
     elements: Vec<f64>,
-    /// Start distance of each element, followed by the pattern's length.
+    /// Start get_distance of each element, followed by the pattern's length.
     offsets: Vec<f64>,
     total: f64,
     /// Offset into the pattern where each subpath begins.
@@ -127,7 +127,7 @@ impl Dash {
     /// The visible pieces of a path segment of the given length, as
     /// distances from the segment's start. The cursor advances with the
     /// segment. At most `limit` pieces are returned.
-    fn intervals(
+    fn get_intervals(
         &self,
         cursor: &mut Cursor,
         length: f64,
@@ -226,7 +226,7 @@ pub(crate) fn emit_dashed(
                     continue;
                 };
                 let (pieces, truncated) =
-                    line_pieces(dash, &mut cursor, from, *to, budget);
+                    get_line_pieces(dash, &mut cursor, from, *to, budget);
                 for piece in pieces {
                     emitted += append_line(geometry, &mut last_end, piece);
                 }
@@ -243,7 +243,7 @@ pub(crate) fn emit_dashed(
                 };
                 let curve = (from, *control1, *control2, *to);
                 let (pieces, truncated) =
-                    curve_pieces(dash, &mut cursor, curve, budget);
+                    get_curve_pieces(dash, &mut cursor, curve, budget);
                 for piece in pieces {
                     emitted += append_curve(geometry, &mut last_end, piece);
                 }
@@ -255,7 +255,7 @@ pub(crate) fn emit_dashed(
                 let mut truncated = false;
                 if let (Some(from), Some(start)) = (current, start) {
                     let (pieces, cut) =
-                        line_pieces(dash, &mut cursor, from, start, budget);
+                        get_line_pieces(dash, &mut cursor, from, start, budget);
                     for piece in pieces {
                         emitted += append_line(geometry, &mut last_end, piece);
                     }
@@ -274,22 +274,25 @@ pub(crate) fn emit_dashed(
 
 /// The visible pieces of a straight segment, and whether the piece limit
 /// cut them short.
-fn line_pieces(
+fn get_line_pieces(
     dash: &Dash,
     cursor: &mut Cursor,
     from: Point,
     to: Point,
     limit: usize,
 ) -> (Vec<(Point, Point)>, bool) {
-    let length = distance(from, to);
+    let length = get_distance(from, to);
     if length <= 0.0 {
         return (Vec::new(), false);
     }
-    let (pieces, truncated) = dash.intervals(cursor, length, limit);
+    let (pieces, truncated) = dash.get_intervals(cursor, length, limit);
     let pieces = pieces
         .into_iter()
         .map(|(start, end)| {
-            (lerp(from, to, start / length), lerp(from, to, end / length))
+            (
+                interpolate(from, to, start / length),
+                interpolate(from, to, end / length),
+            )
         })
         .collect();
     (pieces, truncated)
@@ -297,24 +300,24 @@ fn line_pieces(
 
 /// The visible pieces of a cubic segment, and whether the piece limit cut
 /// them short.
-fn curve_pieces(
+fn get_curve_pieces(
     dash: &Dash,
     cursor: &mut Cursor,
     curve: Curve,
     limit: usize,
 ) -> (Vec<Curve>, bool) {
-    let lengths = arc_lengths(curve);
+    let lengths = get_arc_lengths(curve);
     let length = lengths.last().copied().unwrap_or(0.0);
     if length <= 0.0 {
         return (Vec::new(), false);
     }
-    let (pieces, truncated) = dash.intervals(cursor, length, limit);
+    let (pieces, truncated) = dash.get_intervals(cursor, length, limit);
     let pieces = pieces
         .into_iter()
         .filter_map(|(start, end)| {
-            let from = parameter_for_length(&lengths, start);
-            let to = parameter_for_length(&lengths, end);
-            (to - from > 1e-9).then(|| sub_curve(curve, from, to))
+            let from = get_parameter_for_length(&lengths, start);
+            let to = get_parameter_for_length(&lengths, end);
+            (to - from > 1e-9).then(|| get_curve_segment(curve, from, to))
         })
         .collect();
     (pieces, truncated)
@@ -358,28 +361,28 @@ fn append_curve(
 /// ended elsewhere.
 fn starts_new_contour(last_end: &Option<Point>, start: Point) -> bool {
     last_end
-        .map(|end| distance(end, start) > JOIN_TOLERANCE)
+        .map(|end| get_distance(end, start) > JOIN_TOLERANCE)
         .unwrap_or(true)
 }
 
 /// Sampled cumulative lengths of a cubic curve, one sample per point.
-fn arc_lengths(curve: Curve) -> Vec<f64> {
-    let rough = distance(curve.0, curve.1)
-        + distance(curve.1, curve.2)
-        + distance(curve.2, curve.3);
+fn get_arc_lengths(curve: Curve) -> Vec<f64> {
+    let rough = get_distance(curve.0, curve.1)
+        + get_distance(curve.1, curve.2)
+        + get_distance(curve.2, curve.3);
     let steps = 20.max((rough / 5.0) as usize).min(MAX_STEPS);
     let mut lengths = vec![0.0];
     let mut previous = curve.0;
     for step in 1..=steps {
-        let point = cubic_point(step as f64 / steps as f64, curve);
-        lengths.push(lengths[step - 1] + distance(previous, point));
+        let point = get_cubic_point(step as f64 / steps as f64, curve);
+        lengths.push(lengths[step - 1] + get_distance(previous, point));
         previous = point;
     }
     lengths
 }
 
-/// The curve parameter at a distance from the curve's start.
-fn parameter_for_length(lengths: &[f64], target: f64) -> f64 {
+/// The curve parameter at a get_distance from the curve's start.
+fn get_parameter_for_length(lengths: &[f64], target: f64) -> f64 {
     for (index, &length) in lengths.iter().enumerate().skip(1) {
         if length >= target {
             let previous = lengths[index - 1];
@@ -397,7 +400,7 @@ fn parameter_for_length(lengths: &[f64], target: f64) -> f64 {
 }
 
 /// The part of a cubic curve between two parameters.
-fn sub_curve(curve: Curve, from: f64, to: f64) -> Curve {
+fn get_curve_segment(curve: Curve, from: f64, to: f64) -> Curve {
     let right = split(curve, from).1;
     let span = if from < 1.0 {
         ((to - from) / (1.0 - from)).clamp(0.0, 1.0)
@@ -410,16 +413,16 @@ fn sub_curve(curve: Curve, from: f64, to: f64) -> Curve {
 /// Divides a cubic curve at a parameter into its left and right halves.
 fn split(curve: Curve, t: f64) -> (Curve, Curve) {
     let (p0, p1, p2, p3) = curve;
-    let p01 = lerp(p0, p1, t);
-    let p12 = lerp(p1, p2, t);
-    let p23 = lerp(p2, p3, t);
-    let p012 = lerp(p01, p12, t);
-    let p123 = lerp(p12, p23, t);
-    let middle = lerp(p012, p123, t);
+    let p01 = interpolate(p0, p1, t);
+    let p12 = interpolate(p1, p2, t);
+    let p23 = interpolate(p2, p3, t);
+    let p012 = interpolate(p01, p12, t);
+    let p123 = interpolate(p12, p23, t);
+    let middle = interpolate(p012, p123, t);
     ((p0, p01, p012, middle), (middle, p123, p23, p3))
 }
 
-fn cubic_point(t: f64, curve: Curve) -> Point {
+fn get_cubic_point(t: f64, curve: Curve) -> Point {
     let (p0, p1, p2, p3) = curve;
     let mt = 1.0 - t;
     (
@@ -434,10 +437,10 @@ fn cubic_point(t: f64, curve: Curve) -> Point {
     )
 }
 
-fn lerp(from: Point, to: Point, t: f64) -> Point {
+fn interpolate(from: Point, to: Point, t: f64) -> Point {
     (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)
 }
 
-fn distance(a: Point, b: Point) -> f64 {
+fn get_distance(a: Point, b: Point) -> f64 {
     (b.0 - a.0).hypot(b.1 - a.1)
 }

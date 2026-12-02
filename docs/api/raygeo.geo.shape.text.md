@@ -121,6 +121,113 @@ to_dict() -> dict
 
 ## Functions
 
+### `get_glyph_advance()`
+
+```python
+get_glyph_advance(
+    font_data: bytes,
+    face_index: int,
+    glyph_id: int,
+) -> float | None
+```
+
+Return a glyph's advance width as a fraction of the em square.
+
+| Parameter    | Type                | Description                                                |
+| ------------ | ------------------- | ---------------------------------------------------------- |
+| `font_data`  | `bytes`             | A TrueType/OpenType font program.                          |
+| `face_index` | `int`               | The face index within the program.                         |
+| `glyph_id`   | `int`               | The glyph to measure.                                      |
+| _Returns_    | `float &#124; None` | The advance width, or `None` when the font cannot be read. |
+
+### `get_glyph_for_char()`
+
+```python
+get_glyph_for_char(
+    font_data: bytes,
+    face_index: int,
+    character: str,
+) -> int | None
+```
+
+Map a Unicode character to a glyph id through a font's cmap.
+
+| Parameter    | Type              | Description                                                    |
+| ------------ | ----------------- | -------------------------------------------------------------- |
+| `font_data`  | `bytes`           | A TrueType/OpenType font program.                              |
+| `face_index` | `int`             | The face index within the program.                             |
+| `character`  | `str`             | The character to look up.                                      |
+| _Returns_    | `int &#124; None` | The glyph id, or `None` when the character is not in the font. |
+
+### `get_glyph_for_code()`
+
+```python
+get_glyph_for_code(font_data: bytes, face_index: int, code: int) -> int | None
+```
+
+Map a character code to a glyph id through a font's symbol cmap.
+
+This is the lookup for symbolic fonts, whose codes are not characters.
+
+| Parameter    | Type              | Description                                               |
+| ------------ | ----------------- | --------------------------------------------------------- |
+| `font_data`  | `bytes`           | A TrueType/OpenType font program.                         |
+| `face_index` | `int`             | The face index within the program.                        |
+| `code`       | `int`             | The character code to look up.                            |
+| _Returns_    | `int &#124; None` | The glyph id, or `None` when the code is not in the font. |
+
+### `get_glyph_outline()`
+
+```python
+get_glyph_outline(
+    font_data: bytes,
+    face_index: int,
+    glyph_id: int,
+    size_pt: float,
+) -> geo.Geometry | None
+```
+
+Return the glyph outline of one font glyph, in points.
+
+The outline is placed with the baseline origin at `(0, 0)` and Y pointing up, but it is not
+converted to millimetres.
+
+| Parameter    | Type                       | Description                                     |
+| ------------ | -------------------------- | ----------------------------------------------- |
+| `font_data`  | `bytes`                    | A TrueType/OpenType font program.               |
+| `face_index` | `int`                      | The face index within the program.              |
+| `glyph_id`   | `int`                      | The glyph to outline.                           |
+| `size_pt`    | `float`                    | The glyph size in points.                       |
+| _Returns_    | `geo.Geometry &#124; None` | The outline, or `None` when the glyph has none. |
+
+![A single glyph's outline and advance from the system font](images/geo-shape-text-get-glyph-outline.png)
+
+*A single glyph's outline and advance from the system font*
+
+### `get_system_font_data()`
+
+```python
+get_system_font_data(
+    family: str,
+    bold: bool = False,
+    italic: bool = False,
+) -> tuple[bytes, int]
+```
+
+Return the font data and face index of the closest system font.
+
+The lookup follows **FontConfig** semantics: the requested family first, then generic families, then
+any available face.
+
+**Raises:** `ValueError` — When no system font is available.
+
+| Parameter | Type                | Description                                    |
+| --------- | ------------------- | ---------------------------------------------- |
+| `family`  | `str`               | The font family name.                          |
+| `bold`    | `bool = False`      | Prefer a bold face.                            |
+| `italic`  | `bool = False`      | Prefer an italic face.                         |
+| _Returns_ | `tuple[bytes, int]` | The font program and the face index within it. |
+
 ### `text_to_geometry()`
 
 ```python

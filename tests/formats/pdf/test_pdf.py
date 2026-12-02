@@ -4,13 +4,9 @@ from pathlib import Path
 import cairo
 import pytest
 
-from raygeo.formats.pdf import (
-    is_pdf,
-    read_info,
-    read_layers,
-    read_page_geometry,
-    write_image_page,
-)
+from raygeo.formats.pdf.content import read_page_geometry
+from raygeo.formats.pdf.info import is_pdf, read_info, read_layers
+from raygeo.formats.pdf.writer import write_image_page
 
 ASSETS = Path(__file__).parent / "assets"
 

@@ -389,7 +389,7 @@ pub fn get_text_position(
 ///
 /// Returns `None` when the font cannot be read or the glyph has no
 /// outline.
-pub fn glyph_outline(
+pub fn get_glyph_outline(
     font_data: &[u8],
     face_index: u32,
     glyph_id: u16,
@@ -417,7 +417,7 @@ pub fn glyph_outline(
 ///
 /// Returns `None` when the font cannot be read or the character is not
 /// in the font.
-pub fn glyph_for_char(
+pub fn get_glyph_for_char(
     font_data: &[u8],
     face_index: u32,
     character: char,
@@ -438,7 +438,7 @@ pub fn glyph_for_char(
 ///
 /// Returns `None` when the font cannot be read or the code is not in the
 /// font.
-pub fn glyph_for_code(
+pub fn get_glyph_for_code(
     font_data: &[u8],
     face_index: u32,
     code: u16,
@@ -451,7 +451,7 @@ pub fn glyph_for_code(
 /// Return a glyph's advance width as a fraction of the em square.
 ///
 /// Returns `None` when the font cannot be read.
-pub fn glyph_advance(
+pub fn get_glyph_advance(
     font_data: &[u8],
     face_index: u32,
     glyph_id: u16,
@@ -471,7 +471,7 @@ pub fn glyph_advance(
 /// first, then generic families, then any available face.
 ///
 /// Returns `None` when no system font is available.
-pub fn system_font_data(
+pub fn get_system_font_data(
     family: &str,
     bold: bool,
     italic: bool,

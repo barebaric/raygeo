@@ -203,12 +203,12 @@ fn copy_inline_image(
     // The data runs up to an `EI` that follows white space and is followed
     // by white space or the end of the stream. Byte values in between are
     // copied as they are, whether or not they look like tokens.
-    let end = image_data_end(content, index);
+    let end = find_image_data_end(content, index);
     out.extend_from_slice(&content[index..end]);
     end
 }
 
-fn image_data_end(content: &[u8], start: usize) -> usize {
+fn find_image_data_end(content: &[u8], start: usize) -> usize {
     let mut index = start;
     while index + 2 < content.len() {
         let ends_image = content[index] == b'E'
@@ -227,7 +227,7 @@ fn image_data_end(content: &[u8], start: usize) -> usize {
 }
 
 fn classify(run: &[u8]) -> Token {
-    if let Some(value) = exponent_number(run) {
+    if let Some(value) = parse_exponent_number(run) {
         return Token::Exponent(value);
     }
     if is_number(run) {
@@ -259,7 +259,7 @@ fn is_number(run: &[u8]) -> bool {
 }
 
 /// The value of a number written in exponent notation, if `run` is one.
-fn exponent_number(run: &[u8]) -> Option<f64> {
+fn parse_exponent_number(run: &[u8]) -> Option<f64> {
     let split = run.iter().position(|&byte| matches!(byte, b'e' | b'E'))?;
     let (mantissa, exponent) = (&run[..split], &run[split + 1..]);
     if !is_number(mantissa) {

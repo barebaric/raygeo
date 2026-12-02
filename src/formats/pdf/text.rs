@@ -1,7 +1,7 @@
 //! PDF text extraction.
 //!
 //! Text in a PDF is a sequence of character codes painted with a font
-//! resource. The reader maps each code to a glyph, takes the glyph outline
+//! resource. The reader maps each code to a glyph, takes the glyph get_outline
 //! from the embedded font program (or the closest system font when the file
 //! embeds none), and places it with the file's own text matrix, so the
 //! result follows the producer's layout instead of being re-shaped.
@@ -26,15 +26,17 @@ use skrifa::prelude::{FontRef, MetadataProvider};
 use crate::geo::geometry::Geometry;
 use crate::geo::matrix::Matrix;
 use crate::geo::shape::text::{
-    glyph_advance, glyph_for_char, glyph_for_code, glyph_outline,
-    system_font_data,
+    get_glyph_advance, get_glyph_for_char, get_glyph_for_code,
+    get_glyph_outline, get_system_font_data,
 };
 
 use super::cff;
+use super::content::{
+    PdfIssue,
+    PdfIssueCode::{FontNotEmbedded, FontUnsupported, TextUnsupported},
+};
 use super::encodings::{self, EncodingTable, GLYPH_UNICODE};
-use super::info::{number_of, pdf_string};
-use super::PdfIssue;
-use super::PdfIssueCode::{FontNotEmbedded, FontUnsupported, TextUnsupported};
+use super::info::{decode_pdf_string, parse_number};
 
 /// Upper bound for a decoded font program or ToUnicode CMap.
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -156,22 +158,22 @@ pub(crate) fn show_text(
         [0.0, 0.0, 1.0],
     ]);
 
-    for code in font.codes(bytes) {
+    for code in font.get_codes(bytes) {
         if count.commands >= limit {
             count.truncated = true;
             break;
         }
         if !matches!(state.render_mode, 3 | 7) {
             let placement = (ctm * text.matrix * render).to_4x4();
-            let outline = match font.glyph_for(code) {
+            let get_outline = match font.glyph_for(code) {
                 Glyph::Embedded(glyph) => {
-                    font.outline(&font.source, glyph, state.font_size)
+                    font.get_outline(&font.source, glyph, state.font_size)
                 }
                 Glyph::System(glyph) => {
                     if font.source.is_some() {
                         count.missing_glyphs = true;
                     }
-                    font.outline(&font.system, glyph, state.font_size)
+                    font.get_outline(&font.system, glyph, state.font_size)
                 }
                 Glyph::None => {
                     if font.source.is_some() {
@@ -180,10 +182,10 @@ pub(crate) fn show_text(
                     None
                 }
             };
-            if let Some(mut outline) = outline {
-                outline.transform(&placement);
-                count.commands += outline.len();
-                geometry.extend(&outline);
+            if let Some(mut get_outline) = get_outline {
+                get_outline.transform(&placement);
+                count.commands += get_outline.len();
+                geometry.extend(&get_outline);
             }
         }
 
@@ -242,19 +244,19 @@ impl FontSource {
     }
 
     fn glyph(&self, character: char) -> Option<u16> {
-        glyph_for_char(&self.data, self.index, character)
+        get_glyph_for_char(&self.data, self.index, character)
     }
 
     fn glyph_named(&self, name: &str) -> Option<u16> {
         self.names.as_ref()?.get(name).copied()
     }
 
-    fn outline(&self, glyph: u16, size_pt: f64) -> Option<Geometry> {
-        glyph_outline(&self.data, self.index, glyph, size_pt)
+    fn get_outline(&self, glyph: u16, size_pt: f64) -> Option<Geometry> {
+        get_glyph_outline(&self.data, self.index, glyph, size_pt)
     }
 
     fn advance(&self, glyph: u16) -> Option<f64> {
-        glyph_advance(&self.data, self.index, glyph)
+        get_glyph_advance(&self.data, self.index, glyph)
     }
 }
 
@@ -277,7 +279,7 @@ pub(crate) struct PdfFont {
 }
 
 impl PdfFont {
-    fn codes(&self, bytes: &[u8]) -> Vec<u16> {
+    fn get_codes(&self, bytes: &[u8]) -> Vec<u16> {
         match self.kind {
             FontKind::Simple => {
                 bytes.iter().map(|byte| u16::from(*byte)).collect()
@@ -305,25 +307,25 @@ impl PdfFont {
 
     fn glyph_for(&self, code: u16) -> Glyph {
         match self.kind {
-            FontKind::Simple => self.simple_glyph(code),
-            FontKind::Type0 => self.type0_glyph(code),
+            FontKind::Simple => self.resolve_simple_glyph(code),
+            FontKind::Type0 => self.resolve_type0_glyph(code),
         }
     }
 
-    fn simple_glyph(&self, code: u16) -> Glyph {
+    fn resolve_simple_glyph(&self, code: u16) -> Glyph {
         let Some(source) = &self.source else {
-            return self.system_glyph(code);
+            return self.resolve_system_glyph(code);
         };
         if self.encoding.is_none() {
             if let Some(glyph) =
-                glyph_for_code(&source.data, source.index, code)
+                get_glyph_for_code(&source.data, source.index, code)
             {
                 return Glyph::Embedded(glyph);
             }
         } else if let Some(glyph) = self
             .encoding
             .as_ref()
-            .and_then(|encoding| encoding.glyph_name(code))
+            .and_then(|encoding| encoding.get_glyph_name(code))
             .and_then(|name| source.glyph_named(name))
         {
             return Glyph::Embedded(glyph);
@@ -331,10 +333,11 @@ impl PdfFont {
         let embedded = self
             .unicode_for(code)
             .and_then(|character| source.glyph(character));
-        embedded.map_or_else(|| self.system_glyph(code), Glyph::Embedded)
+        embedded
+            .map_or_else(|| self.resolve_system_glyph(code), Glyph::Embedded)
     }
 
-    fn system_glyph(&self, code: u16) -> Glyph {
+    fn resolve_system_glyph(&self, code: u16) -> Glyph {
         let Some(character) = self.unicode_for(code) else {
             return Glyph::None;
         };
@@ -348,24 +351,24 @@ impl PdfFont {
         }
     }
 
-    fn type0_glyph(&self, code: u16) -> Glyph {
+    fn resolve_type0_glyph(&self, code: u16) -> Glyph {
         if self.source.is_none() {
-            return self.system_glyph(code);
+            return self.resolve_system_glyph(code);
         }
         match &self.cid_to_gid {
             Some(map) => map.get(&code).copied(),
             None => Some(code),
         }
-        .map_or_else(|| self.system_glyph(code), Glyph::Embedded)
+        .map_or_else(|| self.resolve_system_glyph(code), Glyph::Embedded)
     }
 
-    fn outline(
+    fn get_outline(
         &self,
         source: &Option<FontSource>,
         glyph: u16,
         size_pt: f64,
     ) -> Option<Geometry> {
-        source.as_ref()?.outline(glyph, size_pt)
+        source.as_ref()?.get_outline(glyph, size_pt)
     }
 
     fn width_for(&self, code: u16) -> f64 {
@@ -397,7 +400,7 @@ struct Encoding {
 }
 
 impl Encoding {
-    fn glyph_name(&self, code: u16) -> Option<&str> {
+    fn get_glyph_name(&self, code: u16) -> Option<&str> {
         if let Some(name) = self.differences.get(&code) {
             return Some(name);
         }
@@ -406,7 +409,7 @@ impl Encoding {
     }
 
     fn unicode_for(&self, code: u16) -> Option<char> {
-        glyph_unicode(self.glyph_name(code)?)
+        resolve_glyph_unicode(self.get_glyph_name(code)?)
     }
 }
 
@@ -415,7 +418,7 @@ impl Encoding {
 /// Single-character names are that character, `uniXXXX` and `uXXXX` names
 /// state their code point, and the rest are looked up in the Adobe Glyph
 /// List.
-fn glyph_unicode(name: &str) -> Option<char> {
+fn resolve_glyph_unicode(name: &str) -> Option<char> {
     let mut characters = name.chars();
     if let (Some(single), None) = (characters.next(), characters.next()) {
         return Some(single);
@@ -466,7 +469,8 @@ pub(crate) fn load_font(
     let Object::Dictionary(dictionary) = object else {
         return unsupported("font resource is not a dictionary".to_string());
     };
-    let subtype = name_of(document, dictionary, b"Subtype").unwrap_or_default();
+    let subtype =
+        get_name(document, dictionary, b"Subtype").unwrap_or_default();
     match subtype.as_slice() {
         b"Type0" => load_type0(document, dictionary),
         b"TrueType" => load_simple(document, dictionary, true),
@@ -484,26 +488,27 @@ fn load_simple(
     is_truetype: bool,
 ) -> (PdfFont, Vec<PdfIssue>) {
     let mut issues = Vec::new();
-    let base_font = name_of(document, dictionary, b"BaseFont")
+    let base_font = get_name(document, dictionary, b"BaseFont")
         .map(|name| String::from_utf8_lossy(&name).into_owned())
         .unwrap_or_default();
-    let descriptor = descriptor_of(document, dictionary);
+    let descriptor = read_descriptor(document, dictionary);
     let flags = descriptor
         .and_then(|descriptor| descriptor.get_deref(b"Flags", document).ok())
         .and_then(|object| object.as_i64().ok())
         .unwrap_or(0);
-    let source = embedded_source(document, descriptor, &base_font, &mut issues);
+    let source =
+        read_embedded_source(document, descriptor, &base_font, &mut issues);
     if source.is_none() {
         issues.push(PdfIssue::with_detail(FontNotEmbedded, base_font.clone()));
     }
-    let system = system_source(document, descriptor, &base_font);
+    let system = resolve_system_source(document, descriptor, &base_font);
     let missing_width = descriptor
         .and_then(|descriptor| {
-            dictionary_number(document, descriptor, b"MissingWidth")
+            read_dictionary_number(document, descriptor, b"MissingWidth")
         })
         .unwrap_or(0.0);
 
-    let encoding_name = name_of(document, dictionary, b"Encoding");
+    let encoding_name = get_name(document, dictionary, b"Encoding");
     let built_in = base_font
         .rsplit('+')
         .next()
@@ -517,15 +522,15 @@ fn load_simple(
         None
     } else {
         let default = if built_in && base_font.contains("Symbol") {
-            base_encoding(b"SymbolEncoding")
+            get_base_encoding(b"SymbolEncoding")
         } else if built_in {
-            base_encoding(b"ZapfDingbatsEncoding")
+            get_base_encoding(b"ZapfDingbatsEncoding")
         } else if is_truetype {
             &encodings::WIN_ANSI_ENCODING
         } else {
             &encodings::STANDARD_ENCODING
         };
-        Some(simple_encoding(document, dictionary, default))
+        Some(build_simple_encoding(document, dictionary, default))
     };
 
     let font = PdfFont {
@@ -533,8 +538,8 @@ fn load_simple(
         kind: FontKind::Simple,
         source,
         system,
-        to_unicode: to_unicode_map(document, dictionary),
-        widths: simple_widths(document, dictionary),
+        to_unicode: read_to_unicode_map(document, dictionary),
+        widths: read_simple_widths(document, dictionary),
         default_width: missing_width,
         encoding,
         cid_to_gid: None,
@@ -548,7 +553,7 @@ fn load_type0(
 ) -> (PdfFont, Vec<PdfIssue>) {
     let mut issues = Vec::new();
     let encoding =
-        name_of(document, dictionary, b"Encoding").unwrap_or_default();
+        get_name(document, dictionary, b"Encoding").unwrap_or_default();
     let encoding_name = String::from_utf8_lossy(&encoding).into_owned();
     if !encoding_name.starts_with("Identity-") {
         return (
@@ -589,31 +594,32 @@ fn load_type0(
         ));
     }
 
-    let base_font = name_of(document, descendant, b"BaseFont")
-        .or_else(|| name_of(document, dictionary, b"BaseFont"))
+    let base_font = get_name(document, descendant, b"BaseFont")
+        .or_else(|| get_name(document, dictionary, b"BaseFont"))
         .map(|name| String::from_utf8_lossy(&name).into_owned())
         .unwrap_or_default();
-    let descriptor = descriptor_of(document, descendant);
-    let source = embedded_source(document, descriptor, &base_font, &mut issues);
+    let descriptor = read_descriptor(document, descendant);
+    let source =
+        read_embedded_source(document, descriptor, &base_font, &mut issues);
     if source.is_none() {
         issues.push(PdfIssue::with_detail(FontNotEmbedded, base_font.clone()));
     }
-    let system = system_source(document, descriptor, &base_font);
+    let system = resolve_system_source(document, descriptor, &base_font);
 
     let font = PdfFont {
         name: base_font,
         kind: FontKind::Type0,
         source,
         system,
-        to_unicode: to_unicode_map(document, dictionary),
-        widths: cid_widths(document, descendant),
+        to_unicode: read_to_unicode_map(document, dictionary),
+        widths: read_cid_widths(document, descendant),
         default_width: dictionary
             .get_deref(b"DW", document)
             .ok()
-            .and_then(|object| number_of(document, object))
+            .and_then(|object| parse_number(document, object))
             .unwrap_or(DEFAULT_CID_WIDTH),
         encoding: None,
-        cid_to_gid: cid_to_gid_map(document, descendant),
+        cid_to_gid: read_cid_to_gid_map(document, descendant),
     };
     (font, issues)
 }
@@ -634,7 +640,7 @@ impl PdfFont {
     }
 }
 
-fn name_of(
+fn get_name(
     document: &Document,
     dictionary: &Dictionary,
     key: &[u8],
@@ -647,20 +653,20 @@ fn name_of(
         .map(|name| name.to_vec())
 }
 
-fn dictionary_number(
+fn read_dictionary_number(
     document: &Document,
     dictionary: &Dictionary,
     key: &[u8],
 ) -> Option<f64> {
-    number_of(document, dictionary.get_deref(key, document).ok()?)
+    parse_number(document, dictionary.get_deref(key, document).ok()?)
 }
 
 /// The object's number, if it is a finite one.
-fn finite_number(document: &Document, object: &Object) -> Option<f64> {
-    number_of(document, object).filter(|value| value.is_finite())
+fn parse_finite_number(document: &Document, object: &Object) -> Option<f64> {
+    parse_number(document, object).filter(|value| value.is_finite())
 }
 
-fn descriptor_of<'a>(
+fn read_descriptor<'a>(
     document: &'a Document,
     dictionary: &'a Dictionary,
 ) -> Option<&'a Dictionary> {
@@ -671,7 +677,7 @@ fn descriptor_of<'a>(
 }
 
 /// The embedded font program of a font.
-fn embedded_source(
+fn read_embedded_source(
     document: &Document,
     descriptor: Option<&Dictionary>,
     base_font: &str,
@@ -691,7 +697,7 @@ fn embedded_source(
             continue;
         }
         let subtype =
-            name_of(document, &stream.dict, b"Subtype").unwrap_or_default();
+            get_name(document, &stream.dict, b"Subtype").unwrap_or_default();
         let program =
             match stream.decompressed_content_with_limit(MAX_FONT_BYTES) {
                 Ok(program) => program,
@@ -732,30 +738,30 @@ fn embedded_source(
 }
 
 /// The system font that stands in for a font.
-fn system_source(
+fn resolve_system_source(
     document: &Document,
     descriptor: Option<&Dictionary>,
     base_font: &str,
 ) -> Option<FontSource> {
     let family = descriptor
         .and_then(|descriptor| {
-            string_field(document, descriptor, b"FontFamily")
+            read_string_field(document, descriptor, b"FontFamily")
         })
         .unwrap_or_else(|| clean_family(base_font));
     let lower = base_font.to_lowercase();
     let bold = lower.contains("bold");
     let italic = lower.contains("italic") || lower.contains("oblique");
-    let (data, index) = system_font_data(&family, bold, italic)?;
+    let (data, index) = get_system_font_data(&family, bold, italic)?;
     FontSource::new(data, index)
 }
 
-fn string_field(
+fn read_string_field(
     document: &Document,
     dictionary: &Dictionary,
     key: &[u8],
 ) -> Option<String> {
     let bytes = dictionary.get_deref(key, document).ok()?.as_str().ok()?;
-    let text = pdf_string(bytes);
+    let text = decode_pdf_string(bytes);
     (!text.is_empty()).then_some(text)
 }
 
@@ -790,7 +796,7 @@ fn clean_family(base_font: &str) -> String {
     name.to_string()
 }
 
-fn base_encoding(name: &[u8]) -> &'static EncodingTable {
+fn get_base_encoding(name: &[u8]) -> &'static EncodingTable {
     match name {
         b"MacRomanEncoding" => &encodings::MAC_ROMAN_ENCODING,
         b"WinAnsiEncoding" => &encodings::WIN_ANSI_ENCODING,
@@ -801,7 +807,7 @@ fn base_encoding(name: &[u8]) -> &'static EncodingTable {
     }
 }
 
-fn simple_encoding(
+fn build_simple_encoding(
     document: &Document,
     dictionary: &Dictionary,
     default: &'static EncodingTable,
@@ -815,21 +821,21 @@ fn simple_encoding(
     };
     match object {
         Object::Name(name) => Encoding {
-            base: base_encoding(name),
+            base: get_base_encoding(name),
             differences: HashMap::new(),
         },
         Object::Dictionary(encoding) => Encoding {
-            base: name_of(document, encoding, b"BaseEncoding")
-                .map(|name| base_encoding(&name))
+            base: get_name(document, encoding, b"BaseEncoding")
+                .map(|name| get_base_encoding(&name))
                 .unwrap_or(default),
-            differences: differences(document, encoding),
+            differences: read_differences(document, encoding),
         },
         _ => empty,
     }
 }
 
 /// The `/Differences` array of an encoding: glyph names by character code.
-fn differences(
+fn read_differences(
     document: &Document,
     encoding: &Dictionary,
 ) -> HashMap<u16, String> {
@@ -840,7 +846,7 @@ fn differences(
     };
     let mut code = 0u16;
     for item in items {
-        match number_of(document, item) {
+        match parse_number(document, item) {
             Some(number) => code = number.rem_euclid(256.0) as u16,
             None => {
                 if let Ok(name) = item.as_name() {
@@ -858,18 +864,18 @@ fn differences(
     differences
 }
 
-fn simple_widths(
+fn read_simple_widths(
     document: &Document,
     dictionary: &Dictionary,
 ) -> HashMap<u16, f64> {
-    let first = dictionary_number(document, dictionary, b"FirstChar")
+    let first = read_dictionary_number(document, dictionary, b"FirstChar")
         .map(|first| first.rem_euclid(256.0) as u16)
         .unwrap_or(0);
     let mut widths = HashMap::new();
     if let Ok(Object::Array(values)) = dictionary.get_deref(b"Widths", document)
     {
         for (index, value) in values.iter().enumerate().take(MAX_ENTRIES) {
-            if let Some(width) = finite_number(document, value) {
+            if let Some(width) = parse_finite_number(document, value) {
                 widths.insert(first.wrapping_add(index as u16), width);
             }
         }
@@ -878,7 +884,7 @@ fn simple_widths(
 }
 
 /// The `/W` array of a CID font: glyph widths by CID.
-fn cid_widths(
+fn read_cid_widths(
     document: &Document,
     dictionary: &Dictionary,
 ) -> HashMap<u16, f64> {
@@ -888,7 +894,7 @@ fn cid_widths(
     };
     let mut index = 0;
     while index < items.len() {
-        let Some(first) = number_of(document, &items[index]) else {
+        let Some(first) = parse_number(document, &items[index]) else {
             break;
         };
         let Some(item) = items.get(index + 1) else {
@@ -899,26 +905,26 @@ fn cid_widths(
                 for (offset, value) in
                     values.iter().enumerate().take(MAX_ENTRIES)
                 {
-                    if let Some(width) = finite_number(document, value) {
-                        widths.insert(cid(first + offset as f64), width);
+                    if let Some(width) = parse_finite_number(document, value) {
+                        widths.insert(clamp_cid(first + offset as f64), width);
                     }
                 }
                 index += 2;
             }
             _ => {
                 let Some(last) =
-                    number_of(document, item).filter(|last| *last >= first)
+                    parse_number(document, item).filter(|last| *last >= first)
                 else {
                     break;
                 };
                 let Some(width) = items
                     .get(index + 2)
-                    .and_then(|item| number_of(document, item))
+                    .and_then(|item| parse_number(document, item))
                 else {
                     break;
                 };
                 if width.is_finite() {
-                    for code in cid(first)..=cid(last) {
+                    for code in clamp_cid(first)..=clamp_cid(last) {
                         if widths.len() >= MAX_ENTRIES {
                             break;
                         }
@@ -933,12 +939,12 @@ fn cid_widths(
 }
 
 /// A CID limited to the range of character codes.
-fn cid(value: f64) -> u16 {
+fn clamp_cid(value: f64) -> u16 {
     value.clamp(0.0, f64::from(u16::MAX)) as u16
 }
 
 /// The `/CIDToGIDMap` stream of a CID font, if it has one.
-fn cid_to_gid_map(
+fn read_cid_to_gid_map(
     document: &Document,
     dictionary: &Dictionary,
 ) -> Option<HashMap<u16, u16>> {
@@ -959,7 +965,7 @@ fn cid_to_gid_map(
     Some(map)
 }
 
-fn to_unicode_map(
+fn read_to_unicode_map(
     document: &Document,
     dictionary: &Dictionary,
 ) -> HashMap<u16, String> {

@@ -1,7 +1,8 @@
 //! The PDF import through the generic pipeline.
 
 use crate::error::RaygeoError;
-use crate::formats::pdf::{self, PdfIssue, POINTS_TO_MM};
+use crate::formats::pdf::content::PdfIssue;
+use crate::formats::pdf::{self, POINTS_TO_MM};
 use crate::geo::geometry::Geometry;
 use crate::geo::types::Rect;
 
@@ -16,13 +17,13 @@ use super::{
 const DEFAULT_LAYER: &str = "__default__";
 
 pub(crate) fn import(data: &[u8], spec: &ImportSpec) -> ImportResult {
-    let info = match pdf::read_info(data) {
+    let info = match pdf::info::read_info(data) {
         Ok(info) => info,
         Err(error) => {
             return ImportResult::failure(code_of(&error), error.to_string());
         }
     };
-    let layers = match pdf::read_layers(data) {
+    let layers = match pdf::info::read_layers(data) {
         Ok(layers) => layers,
         Err(error) => {
             return ImportResult::failure(code_of(&error), error.to_string());
@@ -69,7 +70,7 @@ pub(crate) fn import(data: &[u8], spec: &ImportSpec) -> ImportResult {
         )]);
     }
 
-    let page = match pdf::read_page_geometry(data, 0) {
+    let page = match pdf::content::read_page_geometry(data, 0) {
         Ok(page) => page,
         Err(error) => {
             return stopped(vec![ImportNotice::new(

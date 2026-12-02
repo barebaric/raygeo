@@ -14,14 +14,13 @@ use crate::geo::types::Rect;
 use super::clip::clip_to_rect;
 use super::dash::{self, Dash, PathCommand, SubPath};
 use super::info::{
-    check_encrypted, layer_for_property, load, number_of, page_box,
-    page_resources, pdf_matrix,
+    check_encrypted, get_page_box, get_page_resources, load, parse_matrix,
+    parse_number, resolve_layer_for_property,
 };
 use super::stream;
 use super::text::{
     adjust_position, load_font, show_text, PdfFont, TextObject, TextState,
 };
-use super::{PdfIssue, PdfIssueCode, PdfPage};
 
 /// Upper bound for a decoded page or form content stream.
 const MAX_CONTENT_BYTES: usize = 64 * 1024 * 1024;
@@ -41,7 +40,7 @@ const MAX_FORM_DEPTH: usize = 32;
 const MAX_SAVED_STATES: usize = 256;
 
 /// Reads the painted path geometry of one page.
-pub(crate) fn read_page(
+pub fn read_page_geometry(
     data: &[u8],
     page_index: usize,
 ) -> RaygeoResult<PdfPage> {
@@ -52,12 +51,12 @@ pub(crate) fn read_page(
     let page_id = *pages.get(page_index).ok_or_else(|| {
         RaygeoError::PdfParseError(format!("page {page_index} does not exist"))
     })?;
-    let page_box = page_box(&document, page_id);
+    let page_box = get_page_box(&document, page_id);
 
     let content = document
         .get_page_content_with_limit(page_id, MAX_CONTENT_BYTES)
         .map_err(|error| RaygeoError::PdfParseError(error.to_string()))?;
-    let resources = page_resources(&document, page_id);
+    let resources = get_page_resources(&document, page_id);
     let state = GState {
         ctm: page_box.transform(),
         ..GState::default()
@@ -87,6 +86,138 @@ pub(crate) fn read_page(
         layers,
         issues: sink.issues,
     })
+}
+
+/// The geometry one PDF page paints.
+#[derive(Clone, Debug)]
+pub struct PdfPage {
+    /// Page width in PDF points, as displayed.
+    pub width_pt: f64,
+    /// Page height in PDF points, as displayed.
+    pub height_pt: f64,
+    /// One geometry per optional-content layer, in painting order.
+    pub layers: Vec<(Option<String>, Geometry)>,
+    /// Content the reader skipped or approximated.
+    pub issues: Vec<PdfIssue>,
+}
+
+/// What a [`PdfIssue`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PdfIssueCode {
+    /// The content stream contained unreadable tokens, which were skipped.
+    ContentDamaged,
+    /// The page exceeded the reader's limits; part of it was not read.
+    PageTooComplex,
+    /// A form XObject invokes itself and was skipped.
+    FormRecursion,
+    /// The graphics state is nested deeper than the reader follows.
+    GraphicsStateDepth,
+    /// Dotted lines, i.e. dashes of zero length, are not returned.
+    DottedLines,
+    /// Images are not returned.
+    InlineImages,
+    /// The page has no usable MediaBox; a default size was assumed.
+    PageBoxDefaulted,
+    /// A font is not embedded; a system font was used.
+    FontNotEmbedded,
+    /// A font program could not be read; a system font was used.
+    FontUnsupported,
+    /// Text could not be read at all.
+    TextUnsupported,
+    /// Glyphs of an embedded font could not be found; a system font was
+    /// used for them.
+    GlyphMissing,
+}
+
+impl PdfIssueCode {
+    /// A stable, lower-case identifier for embedding applications that
+    /// translate issues themselves.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PdfIssueCode::ContentDamaged => "content_damaged",
+            PdfIssueCode::PageTooComplex => "page_too_complex",
+            PdfIssueCode::FormRecursion => "form_recursion",
+            PdfIssueCode::GraphicsStateDepth => "graphics_state_depth",
+            PdfIssueCode::DottedLines => "dotted_lines",
+            PdfIssueCode::InlineImages => "inline_images",
+            PdfIssueCode::PageBoxDefaulted => "page_box_defaulted",
+            PdfIssueCode::FontNotEmbedded => "font_not_embedded",
+            PdfIssueCode::FontUnsupported => "font_unsupported",
+            PdfIssueCode::TextUnsupported => "text_unsupported",
+            PdfIssueCode::GlyphMissing => "glyph_missing",
+        }
+    }
+}
+
+/// Content the reader skipped or approximated.
+///
+/// `code` and `detail` are meant for applications that translate the note
+/// themselves; [`PdfIssue::message`] is the English sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PdfIssue {
+    /// What the issue is about.
+    pub code: PdfIssueCode,
+    /// What the issue refers to, such as a font name or an operator.
+    pub detail: Option<String>,
+}
+
+impl PdfIssue {
+    pub(crate) fn new(code: PdfIssueCode) -> Self {
+        PdfIssue { code, detail: None }
+    }
+
+    pub(crate) fn with_detail(
+        code: PdfIssueCode,
+        detail: impl Into<String>,
+    ) -> Self {
+        PdfIssue {
+            code,
+            detail: Some(detail.into()),
+        }
+    }
+
+    /// The issue as an English sentence.
+    pub fn message(&self) -> String {
+        let detail = self.detail.as_deref().unwrap_or("");
+        match self.code {
+            PdfIssueCode::ContentDamaged => format!(
+                "unreadable tokens were skipped in the page content ({detail})"
+            ),
+            PdfIssueCode::PageTooComplex if detail.is_empty() => {
+                "the page is too complex; part of it was not read".to_string()
+            }
+            PdfIssueCode::PageTooComplex => {
+                format!("the page is too complex ({detail}); part of it was not read")
+            }
+            PdfIssueCode::FormRecursion => {
+                format!("form XObject {detail} invokes itself and was skipped")
+            }
+            PdfIssueCode::GraphicsStateDepth => {
+                "the graphics state is nested too deeply".to_string()
+            }
+            PdfIssueCode::DottedLines => {
+                "dotted lines (zero-length dashes) are not imported".to_string()
+            }
+            PdfIssueCode::InlineImages => "images are not imported".to_string(),
+            PdfIssueCode::PageBoxDefaulted => {
+                "the page has no usable MediaBox; a default size was assumed"
+                    .to_string()
+            }
+            PdfIssueCode::FontNotEmbedded => {
+                format!("font {detail} is not embedded; using a system font")
+            }
+            PdfIssueCode::FontUnsupported => {
+                format!("font program {detail} could not be read; using a system font")
+            }
+            PdfIssueCode::TextUnsupported => {
+                format!("text could not be imported: {detail}")
+            }
+            PdfIssueCode::GlyphMissing => format!(
+                "some glyphs of font {detail} are not available; using a system font"
+            ),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -302,43 +433,42 @@ impl Interpreter<'_> {
                         operands.first().and_then(|item| item.as_name().ok());
                     let size = operands
                         .get(1)
-                        .and_then(|item| number_of(document, item));
+                        .and_then(|item| parse_number(document, item));
                     if let (Some(name), Some(size)) = (name, size) {
                         state.text.font_size = size;
                         state.text.font =
-                            Some(self.font(resources, name, sink));
+                            Some(self.get_font(resources, name, sink));
                     }
                 }
                 "Tc" => set(
                     &mut state.text.char_spacing,
-                    operand_number(document, operands, 0),
+                    parse_number_at(document, operands, 0),
                 ),
                 "Tw" => set(
                     &mut state.text.word_spacing,
-                    operand_number(document, operands, 0),
+                    parse_number_at(document, operands, 0),
                 ),
                 "Tz" => set(
                     &mut state.text.horizontal_scale,
-                    operand_number(document, operands, 0)
+                    parse_number_at(document, operands, 0)
                         .map(|value| value / 100.0),
                 ),
                 "TL" => set(
                     &mut state.text.leading,
-                    operand_number(document, operands, 0),
+                    parse_number_at(document, operands, 0),
                 ),
                 "Ts" => set(
                     &mut state.text.rise,
-                    operand_number(document, operands, 0),
+                    parse_number_at(document, operands, 0),
                 ),
                 "Tr" => {
-                    if let Some(value) = operand_number(document, operands, 0) {
+                    if let Some(value) = parse_number_at(document, operands, 0)
+                    {
                         state.text.render_mode = value as i64;
                     }
                 }
                 "Td" | "TD" => {
-                    if let Some(values) =
-                        numbers_operands(document, operands, 2)
-                    {
+                    if let Some(values) = parse_numbers(document, operands, 2) {
                         if operation.operator == "TD" {
                             state.text.leading = -values[1];
                         }
@@ -348,9 +478,7 @@ impl Interpreter<'_> {
                     }
                 }
                 "Tm" => {
-                    if let Some(values) =
-                        numbers_operands(document, operands, 6)
-                    {
+                    if let Some(values) = parse_numbers(document, operands, 6) {
                         if let Some(text) = text.as_mut() {
                             text.set_matrix(&values);
                         }
@@ -364,7 +492,7 @@ impl Interpreter<'_> {
                 }
                 "Tj" => {
                     if let Some(bytes) =
-                        operands.first().and_then(string_operand)
+                        operands.first().and_then(get_string_operand)
                     {
                         self.paint_text(&mut text, &state, layers, sink, bytes);
                     }
@@ -375,7 +503,7 @@ impl Interpreter<'_> {
                         text.translate_line(0.0, -leading);
                     }
                     if let Some(bytes) =
-                        operands.first().and_then(string_operand)
+                        operands.first().and_then(get_string_operand)
                     {
                         self.paint_text(&mut text, &state, layers, sink, bytes);
                     }
@@ -383,18 +511,18 @@ impl Interpreter<'_> {
                 "\"" => {
                     set(
                         &mut state.text.word_spacing,
-                        operand_number(document, operands, 0),
+                        parse_number_at(document, operands, 0),
                     );
                     set(
                         &mut state.text.char_spacing,
-                        operand_number(document, operands, 1),
+                        parse_number_at(document, operands, 1),
                     );
                     let leading = state.text.leading;
                     if let Some(text) = text.as_mut() {
                         text.translate_line(0.0, -leading);
                     }
                     if let Some(bytes) =
-                        operands.get(2).and_then(string_operand)
+                        operands.get(2).and_then(get_string_operand)
                     {
                         self.paint_text(&mut text, &state, layers, sink, bytes);
                     }
@@ -402,12 +530,13 @@ impl Interpreter<'_> {
                 "TJ" => {
                     if let Some(Object::Array(items)) = operands.first() {
                         for item in items {
-                            if let Some(bytes) = string_operand(item) {
+                            if let Some(bytes) = get_string_operand(item) {
                                 self.paint_text(
                                     &mut text, &state, layers, sink, bytes,
                                 );
                             } else if let Some(text) = text.as_mut() {
-                                if let Some(amount) = number_of(document, item)
+                                if let Some(amount) =
+                                    parse_number(document, item)
                                 {
                                     adjust_position(text, amount, &state.text);
                                 }
@@ -433,34 +562,30 @@ impl Interpreter<'_> {
                     }
                 }
                 "cm" => {
-                    if let Some(values) =
-                        numbers_operands(document, operands, 6)
-                    {
-                        state.ctm = state.ctm * pdf_matrix(&values);
+                    if let Some(values) = parse_numbers(document, operands, 6) {
+                        state.ctm = state.ctm * parse_matrix(&values);
                     }
                 }
                 "d" => apply_dash(document, operands, &mut state),
                 "m" => {
-                    if let Some(point) = point_operands(document, operands) {
+                    if let Some(point) = parse_point(document, operands) {
                         path.move_to(point, &state.ctm);
                     }
                 }
                 "l" => {
-                    if let Some(point) = point_operands(document, operands) {
+                    if let Some(point) = parse_point(document, operands) {
                         path.line_to(point, &state.ctm);
                     }
                 }
                 "c" => {
-                    if let Some(values) = points_operands(document, operands, 3)
-                    {
+                    if let Some(values) = parse_points(document, operands, 3) {
                         path.cubic_to(
                             values[0], values[1], values[2], &state.ctm,
                         );
                     }
                 }
                 "v" => {
-                    if let Some(values) = points_operands(document, operands, 2)
-                    {
+                    if let Some(values) = parse_points(document, operands, 2) {
                         let current = path.current.unwrap_or(values[0]);
                         path.cubic_to(
                             current, values[0], values[1], &state.ctm,
@@ -468,8 +593,7 @@ impl Interpreter<'_> {
                     }
                 }
                 "y" => {
-                    if let Some(values) = points_operands(document, operands, 2)
-                    {
+                    if let Some(values) = parse_points(document, operands, 2) {
                         path.cubic_to(
                             values[0], values[1], values[1], &state.ctm,
                         );
@@ -477,9 +601,7 @@ impl Interpreter<'_> {
                 }
                 "h" => path.close(),
                 "re" => {
-                    if let Some(values) =
-                        numbers_operands(document, operands, 4)
-                    {
+                    if let Some(values) = parse_numbers(document, operands, 4) {
                         path.rectangle(
                             values[0], values[1], values[2], values[3],
                             &state.ctm,
@@ -511,8 +633,9 @@ impl Interpreter<'_> {
                         apply_extgstate(document, resources, name, &mut state);
                     }
                 }
-                "BDC" => layers
-                    .push(marked_content_layer(document, resources, operands)),
+                "BDC" => layers.push(resolve_marked_content_layer(
+                    document, resources, operands,
+                )),
                 "BMC" => layers.push(None),
                 "EMC" => {
                     layers.pop();
@@ -524,7 +647,7 @@ impl Interpreter<'_> {
     }
 
     /// The named font, loaded the first time it is used.
-    fn font(
+    fn get_font(
         &mut self,
         resources: Option<&Dictionary>,
         name: &[u8],
@@ -560,7 +683,7 @@ impl Interpreter<'_> {
             return;
         };
         let budget = sink.budget();
-        let geometry = sink.geometry(&effective_layer(layers));
+        let geometry = sink.geometry(&get_effective_layer(layers));
         let count =
             show_text(text, &state.text, &state.ctm, bytes, geometry, budget);
         sink.commands += count.commands;
@@ -589,9 +712,9 @@ impl Interpreter<'_> {
             path.clear();
             return;
         }
-        let pattern = stroke.then(|| stroke_dash(state)).flatten();
+        let pattern = stroke.then(|| get_stroke_dash(state)).flatten();
         let mut remaining = sink.budget();
-        let geometry = sink.geometry(&effective_layer(layers));
+        let geometry = sink.geometry(&get_effective_layer(layers));
         let mut emitted = 0;
         let mut truncated = false;
         for subpath in path.take() {
@@ -643,7 +766,9 @@ impl Interpreter<'_> {
         else {
             return;
         };
-        if subtype(document, stream).as_deref() != Some(b"Form".as_slice()) {
+        if get_stream_subtype(document, stream).as_deref()
+            != Some(b"Form".as_slice())
+        {
             return;
         }
         if let Some(id) = id {
@@ -674,7 +799,7 @@ impl Interpreter<'_> {
             return;
         };
         let form_state = GState {
-            ctm: state.ctm * form_matrix(document, &stream.dict),
+            ctm: state.ctm * parse_form_matrix(document, &stream.dict),
             dash: state.dash.clone(),
             dash_phase: state.dash_phase,
             text: state.text.clone(),
@@ -684,10 +809,9 @@ impl Interpreter<'_> {
             Ok(Object::Dictionary(dictionary)) => Some(dictionary),
             _ => Some(resources),
         };
-        let layer =
-            stream.dict.get(b"OC").ok().and_then(|oc| {
-                layer_for_property(document, Some(resources), oc)
-            });
+        let layer = stream.dict.get(b"OC").ok().and_then(|oc| {
+            resolve_layer_for_property(document, Some(resources), oc)
+        });
         layers.push(layer);
 
         self.run(&content, form_resources, &form_state, layers, sink);
@@ -706,11 +830,11 @@ fn set(target: &mut f64, value: Option<f64>) {
 }
 
 /// The innermost layer of the marked content being read.
-fn effective_layer(layers: &[Option<String>]) -> Option<String> {
+fn get_effective_layer(layers: &[Option<String>]) -> Option<String> {
     layers.iter().rev().find_map(|layer| layer.clone())
 }
 
-fn marked_content_layer(
+fn resolve_marked_content_layer(
     document: &Document,
     resources: Option<&Dictionary>,
     operands: &[Object],
@@ -719,7 +843,7 @@ fn marked_content_layer(
     if tag != b"OC" {
         return None;
     }
-    layer_for_property(document, resources, operands.get(1)?)
+    resolve_layer_for_property(document, resources, operands.get(1)?)
 }
 
 /// Stores a dash pattern and its phase in the graphics state.
@@ -734,11 +858,11 @@ fn set_dash(
     };
     state.dash = elements
         .iter()
-        .filter_map(|item| number_of(document, item))
+        .filter_map(|item| parse_number(document, item))
         .filter(|value| value.is_finite())
         .collect();
     state.dash_phase = phase
-        .and_then(|item| number_of(document, item))
+        .and_then(|item| parse_number(document, item))
         .unwrap_or(0.0);
 }
 
@@ -781,7 +905,7 @@ fn apply_extgstate(
 }
 
 /// The dash pattern of a stroke in page units; `None` for a solid line.
-fn stroke_dash(state: &GState) -> Option<Dash> {
+fn get_stroke_dash(state: &GState) -> Option<Dash> {
     let (scale_x, scale_y) = state.ctm.abs_scale();
     let scale = (scale_x * scale_y).sqrt();
     if !scale.is_finite() || scale <= 0.0 {
@@ -791,12 +915,12 @@ fn stroke_dash(state: &GState) -> Option<Dash> {
     Dash::new(elements, state.dash_phase * scale)
 }
 
-fn subtype(document: &Document, stream: &Stream) -> Option<Vec<u8>> {
+fn get_stream_subtype(document: &Document, stream: &Stream) -> Option<Vec<u8>> {
     let value = stream.dict.get_deref(b"Subtype", document).ok()?;
     value.as_name().ok().map(|name| name.to_vec())
 }
 
-fn form_matrix(document: &Document, dictionary: &Dictionary) -> Matrix {
+fn parse_form_matrix(document: &Document, dictionary: &Dictionary) -> Matrix {
     let Ok(object) = dictionary.get_deref(b"Matrix", document) else {
         return Matrix::identity();
     };
@@ -805,30 +929,30 @@ fn form_matrix(document: &Document, dictionary: &Dictionary) -> Matrix {
     };
     let values: Vec<f64> = items
         .iter()
-        .filter_map(|item| number_of(document, item))
+        .filter_map(|item| parse_number(document, item))
         .collect();
     if values.len() == 6 {
-        pdf_matrix(&values)
+        parse_matrix(&values)
     } else {
         Matrix::identity()
     }
 }
 
-fn operand_number(
+fn parse_number_at(
     document: &Document,
     operands: &[Object],
     index: usize,
 ) -> Option<f64> {
     operands
         .get(index)
-        .and_then(|item| number_of(document, item))
+        .and_then(|item| parse_number(document, item))
 }
 
-fn string_operand(object: &Object) -> Option<&[u8]> {
+fn get_string_operand(object: &Object) -> Option<&[u8]> {
     object.as_str().ok()
 }
 
-fn numbers_operands(
+fn parse_numbers(
     document: &Document,
     operands: &[Object],
     count: usize,
@@ -838,24 +962,21 @@ fn numbers_operands(
     }
     operands[..count]
         .iter()
-        .map(|item| number_of(document, item))
+        .map(|item| parse_number(document, item))
         .collect()
 }
 
-fn point_operands(
-    document: &Document,
-    operands: &[Object],
-) -> Option<(f64, f64)> {
-    let values = numbers_operands(document, operands, 2)?;
+fn parse_point(document: &Document, operands: &[Object]) -> Option<(f64, f64)> {
+    let values = parse_numbers(document, operands, 2)?;
     Some((values[0], values[1]))
 }
 
-fn points_operands(
+fn parse_points(
     document: &Document,
     operands: &[Object],
     count: usize,
 ) -> Option<Vec<(f64, f64)>> {
-    let values = numbers_operands(document, operands, count * 2)?;
+    let values = parse_numbers(document, operands, count * 2)?;
     let (pairs, _) = values.as_chunks::<2>();
     Some(pairs.iter().map(|pair| (pair[0], pair[1])).collect())
 }
