@@ -4,6 +4,20 @@ use crate::formats::svg::parse_xml;
 
 // ── SVG Metadata extraction ───────────────────────────────────────
 
+/// Parse an SVG `viewBox` attribute value into
+/// `(min_x, min_y, width, height)`.
+pub(crate) fn parse_viewbox(raw: &str) -> Option<(f64, f64, f64, f64)> {
+    let parts: Vec<f64> = raw
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse().ok())
+        .collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    Some((parts[0], parts[1], parts[2], parts[3]))
+}
+
 /// Metadata extracted from the root `<svg>` element.
 #[derive(Debug, Clone)]
 pub struct SvgMetadata {
@@ -39,17 +53,7 @@ pub fn extract_svg_metadata(svg_str: &str) -> RaygeoResult<SvgMetadata> {
         (None, "px".into())
     };
 
-    let viewbox = root.attribute("viewBox").and_then(|vb| {
-        let parts: Vec<f64> = vb
-            .split_whitespace()
-            .filter_map(|s| s.parse().ok())
-            .collect();
-        if parts.len() == 4 {
-            Some((parts[0], parts[1], parts[2], parts[3]))
-        } else {
-            None
-        }
-    });
+    let viewbox = root.attribute("viewBox").and_then(parse_viewbox);
 
     Ok(SvgMetadata {
         width,

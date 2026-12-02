@@ -5,9 +5,10 @@ use crate::formats::svg::color::ColorAttr;
 use crate::formats::svg::transform::parse_svg_transform;
 use crate::formats::svg::{
     filter_svg_by_color, geometry_to_svg_path, parse_svg_path_data,
-    svg_string_to_geometries, svg_string_to_geometries_by_color,
-    svg_string_to_geometries_by_layer, svg_string_to_geometry,
-    svg_string_to_geometry_by_color, svg_string_to_geometry_by_layer,
+    prepare_svg_for_raster, svg_string_to_geometries,
+    svg_string_to_geometries_by_color, svg_string_to_geometries_by_layer,
+    svg_string_to_geometry, svg_string_to_geometry_by_color,
+    svg_string_to_geometry_by_layer,
 };
 use crate::geo::matrix::Matrix;
 use crate::python::formats::svg::color::PyColorAttr;
@@ -25,7 +26,8 @@ SVG parsing and geometry extraction.
 
 Extracts Geometry objects from SVG documents — either as a flat list
 or grouped by layer or by color — and provides parsers for path data
-and transforms, length handling, metadata extraction and path export.
+and transforms, length handling, metadata extraction, path export and
+document preparation for rasterization.
 ";
 
 #[gen_stub_pyfunction(
@@ -410,6 +412,69 @@ fn py_filter_svg_by_color(
     )?)
 }
 
+#[gen_stub_pyfunction(
+    python = r#"
+    def prepare_svg_for_raster(
+        svg_str: str,
+        width: int,
+        height: int,
+        viewbox: tuple[float, float, float, float] | None = None,
+        preserve_aspect_ratio: str = "none",
+        min_stroke_px: float = 0.0,
+    ) -> str:
+        """Prepare an SVG document for rasterization at a pixel size.
+
+        Sets the root width, height, ``preserveAspectRatio`` and
+        ``overflow`` so that the document fills a raster of the given
+        size. An optional *viewbox* overrides the document's viewBox.
+
+        When *min_stroke_px* is positive, every stroke is raised to at
+        least that many output pixels. The walk honours presentation
+        attributes, inline ``style`` declarations, inheritance,
+        absolute length units and nested transforms. This keeps hairline
+        artwork visible when a document is rendered at a small size.
+
+        The rest of the document is preserved verbatim.
+
+        :param svg_str: SVG document as a string.
+        :param width: Target raster width in pixels.
+        :param height: Target raster height in pixels.
+        :param viewbox: Optional (min_x, min_y, width, height) override.
+        :param preserve_aspect_ratio: Root preserveAspectRatio value.
+        :param min_stroke_px: Minimum stroke width in output pixels.
+        :returns: The prepared SVG document as a string.
+        :complexity: O(n) where n = size of SVG document
+        """
+"#,
+    module = "raygeo.formats.svg"
+)]
+#[pyfunction(name = "prepare_svg_for_raster")]
+#[pyo3(signature = (
+    svg_str,
+    width,
+    height,
+    viewbox=None,
+    preserve_aspect_ratio="none",
+    min_stroke_px=0.0
+))]
+fn py_prepare_svg_for_raster(
+    svg_str: &str,
+    width: u32,
+    height: u32,
+    viewbox: Option<(f64, f64, f64, f64)>,
+    preserve_aspect_ratio: &str,
+    min_stroke_px: f64,
+) -> PyResult<String> {
+    Ok(prepare_svg_for_raster(
+        svg_str,
+        width,
+        height,
+        viewbox,
+        preserve_aspect_ratio,
+        min_stroke_px,
+    )?)
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let svg_mod = PyModule::new(m.py(), "svg")?;
 
@@ -426,6 +491,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
             "svg_string_to_geometries_by_color",
             "svg_string_to_geometry_by_color",
             "filter_svg_by_color",
+            "prepare_svg_for_raster",
             "length",
             "metadata",
             "transform",
@@ -460,6 +526,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     svg_mod
         .add_function(wrap_pyfunction!(py_filter_svg_by_color, &svg_mod)?)?;
+    svg_mod
+        .add_function(wrap_pyfunction!(py_prepare_svg_for_raster, &svg_mod)?)?;
 
     length::register(&svg_mod)?;
     metadata::register(&svg_mod)?;

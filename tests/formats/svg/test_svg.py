@@ -5,6 +5,7 @@ from raygeo.formats.svg import (
     filter_svg_by_color,
     geometry_to_svg_path,
     parse_svg_path_data,
+    prepare_svg_for_raster,
     svg_string_to_geometries,
     svg_string_to_geometries_by_color,
     svg_string_to_geometries_by_layer,
@@ -1472,3 +1473,191 @@ def test_undefined_entity_reference_still_fails():
     svg = '<svg xmlns="http://www.w3.org/2000/svg">&undefined;</svg>'
     with pytest.raises(ValueError):
         svg_string_to_geometries_by_layer(svg, 1.0, 1.0)
+
+
+# ---------------------------------------------------------------------------
+# prepare_svg_for_raster
+# ---------------------------------------------------------------------------
+
+
+def _parse(svg: str):
+    import xml.etree.ElementTree as ET
+
+    return ET.fromstring(svg)
+
+
+def _attr(element, name: str) -> str:
+    value = element.get(name)
+    assert value is not None
+    return value
+
+
+class TestPrepareSvgForRaster:
+    SVG = (
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        'width="100mm" height="100mm" viewBox="0 0 100 100">'
+        '<path d="M 10 10 L 90 10" fill="none" stroke="black" '
+        'stroke-width="0.2"/>'
+        "</svg>"
+    )
+
+    def test_sets_the_render_viewport(self):
+        out = prepare_svg_for_raster(self.SVG, 200, 100)
+        root = _parse(out)
+        assert root.get("width") == "200px"
+        assert root.get("height") == "100px"
+        assert root.get("preserveAspectRatio") == "none"
+        assert "overflow:visible" in _attr(root, "style")
+
+    def test_keeps_existing_root_style(self):
+        svg = self.SVG.replace(
+            'viewBox="0 0 100 100"',
+            'viewBox="0 0 100 100" style="fill:none"',
+        )
+        root = _parse(prepare_svg_for_raster(svg, 200, 100))
+        assert "fill:none" in _attr(root, "style")
+        assert "overflow:visible" in _attr(root, "style")
+
+    def test_overrides_the_viewbox(self):
+        out = prepare_svg_for_raster(
+            self.SVG,
+            200,
+            100,
+            viewbox=(10.0, 20.0, 50.0, 40.0),
+        )
+        root = _parse(out)
+        assert root.get("viewBox") == "10 20 50 40"
+
+    def test_raises_stroke_widths_to_the_minimum(self):
+        out = prepare_svg_for_raster(
+            self.SVG,
+            80,
+            80,
+            min_stroke_px=1.0,
+        )
+        path = list(_parse(out))[0]
+        # 100 user units map to 80 px, so one pixel is 1.25 units.
+        assert float(_attr(path, "stroke-width")) == pytest.approx(1.25)
+
+    def test_leaves_wide_strokes_alone(self):
+        svg = self.SVG.replace('stroke-width="0.2"', 'stroke-width="5"')
+        out = prepare_svg_for_raster(
+            svg,
+            80,
+            80,
+            min_stroke_px=1.0,
+        )
+        path = list(_parse(out))[0]
+        assert float(_attr(path, "stroke-width")) == pytest.approx(5.0)
+
+    def test_clamps_widths_declared_in_inline_styles(self):
+        svg = self.SVG.replace(
+            'stroke-width="0.2"',
+            'style="stroke:black;stroke-width:0.2;fill:none"',
+        )
+        out = prepare_svg_for_raster(
+            svg,
+            80,
+            80,
+            min_stroke_px=1.0,
+        )
+        style = _attr(list(_parse(out))[0], "style")
+        assert "stroke:black" in style
+        assert "fill:none" in style
+        assert "stroke-width:1.25" in style
+
+    def test_composes_root_style_edits(self):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" '
+            'width="100mm" height="100mm" viewBox="0 0 100 100" '
+            'style="fill:none;stroke-width:0.2">'
+            '<path d="M 10 10 L 90 10" stroke="black"/>'
+            "</svg>"
+        )
+        out = prepare_svg_for_raster(
+            svg,
+            80,
+            80,
+            min_stroke_px=1.0,
+        )
+        style = _attr(_parse(out), "style")
+        assert "fill:none" in style
+        assert "stroke-width:1.25" in style
+        assert "overflow:visible" in style
+
+    def test_clamps_inherited_widths(self):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" '
+            'width="100mm" height="100mm" viewBox="0 0 100 100">'
+            '<g style="stroke:black;stroke-width:0.2">'
+            '<rect x="10" y="10" width="80" height="80"/>'
+            "</g>"
+            "</svg>"
+        )
+        out = prepare_svg_for_raster(
+            svg,
+            80,
+            80,
+            min_stroke_px=1.0,
+        )
+        group = list(_parse(out))[0]
+        assert "stroke-width:1.25" in _attr(group, "style")
+
+    def test_accounts_for_transform_scale(self):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" '
+            'width="100mm" height="100mm" viewBox="0 0 100 100">'
+            '<g transform="scale(0.1)">'
+            '<rect x="10" y="10" width="80" height="80" '
+            'fill="none" stroke="black" stroke-width="1"/>'
+            "</g>"
+            "</svg>"
+        )
+        out = prepare_svg_for_raster(
+            svg,
+            80,
+            80,
+            min_stroke_px=1.0,
+        )
+        group = list(_parse(out))[0]
+        rect = list(group)[0]
+        # 1 unit at scale 0.1 is 0.1 units; 12.5 units are needed.
+        assert float(_attr(rect, "stroke-width")) == pytest.approx(12.5)
+
+    def test_converts_absolute_length_units(self):
+        svg = self.SVG.replace('stroke-width="0.2"', 'stroke-width="0.1mm"')
+        out = prepare_svg_for_raster(
+            svg,
+            80,
+            80,
+            min_stroke_px=1.0,
+        )
+        path = list(_parse(out))[0]
+        assert float(_attr(path, "stroke-width")) == pytest.approx(1.25)
+
+    def test_preserves_the_rest_of_the_document(self):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" '
+            'width="100mm" height="100mm" viewBox="0 0 100 100">'
+            "<!-- keep me -->"
+            "<title>Example</title>"
+            '<path d="M 10 10 L 90 10" stroke="black" '
+            'stroke-width="0.2"/>'
+            "</svg>"
+        )
+        out = prepare_svg_for_raster(
+            svg,
+            80,
+            80,
+            min_stroke_px=1.0,
+        )
+        assert "<!-- keep me -->" in out
+        assert "<title>Example</title>" in out
+
+    def test_rejects_empty_render_size(self):
+        with pytest.raises(ValueError):
+            prepare_svg_for_raster(self.SVG, 0, 100)
+
+    def test_rejects_non_svg_documents(self):
+        with pytest.raises(ValueError, match="root element is not"):
+            prepare_svg_for_raster("<html/>", 10, 10)

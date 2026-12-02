@@ -8,8 +8,8 @@ sidebar_label: raygeo.formats.svg
 *SVG path data parsed into geometries* SVG parsing and geometry extraction.
 
 Extracts Geometry objects from SVG documents — either as a flat list or grouped by layer or by color
-— and provides parsers for path data and transforms, length handling, metadata extraction and path
-export.
+— and provides parsers for path data and transforms, length handling, metadata extraction, path
+export and document preparation for rasterization.
 
 ## Functions
 
@@ -79,6 +79,42 @@ Supports M/m, L/l, H/h, V/v, C/c, Z/z commands. Cubic Bezier curves are flattene
 | `scale_y`    | `float = 1`                                       | Y-axis scale factor for coordinate transform.           |
 | _Returns_    | `list[geo.Geometry]`                              | List of Geometry objects, one per subpath.              |
 | _Complexity_ |                                                   | O(n) where n = length of path data                      |
+
+### `prepare_svg_for_raster()`
+
+```python
+prepare_svg_for_raster(
+    svg_str: str,
+    width: int,
+    height: int,
+    viewbox: tuple[float, float, float, float] | None = None,
+    preserve_aspect_ratio: str = 'none',
+    min_stroke_px: float = 0,
+) -> str
+```
+
+Prepare an SVG document for rasterization at a pixel size.
+
+Sets the root width, height, `preserveAspectRatio` and `overflow` so that the document fills a
+raster of the given size. An optional *viewbox* overrides the document's viewBox.
+
+When *min_stroke_px* is positive, every stroke is raised to at least that many output pixels. The
+walk honours presentation attributes, inline `style` declarations, inheritance, absolute length
+units and nested transforms. This keeps hairline artwork visible when a document is rendered at a
+small size.
+
+The rest of the document is preserved verbatim.
+
+| Parameter               | Type                                                   | Description                                      |
+| ----------------------- | ------------------------------------------------------ | ------------------------------------------------ |
+| `svg_str`               | `str`                                                  | SVG document as a string.                        |
+| `width`                 | `int`                                                  | Target raster width in pixels.                   |
+| `height`                | `int`                                                  | Target raster height in pixels.                  |
+| `viewbox`               | `tuple[float, float, float, float] &#124; None = None` | Optional (min_x, min_y, width, height) override. |
+| `preserve_aspect_ratio` | `str = 'none'`                                         | Root preserveAspectRatio value.                  |
+| `min_stroke_px`         | `float = 0`                                            | Minimum stroke width in output pixels.           |
+| _Returns_               | `str`                                                  | The prepared SVG document as a string.           |
+| _Complexity_            |                                                        | O(n) where n = size of SVG document              |
 
 ### `svg_string_to_geometries()`
 

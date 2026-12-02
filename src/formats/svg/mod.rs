@@ -1,12 +1,14 @@
 //! SVG parsing and geometry extraction.
 //!
 //! Provides parsers for path data and transforms, shape conversion,
-//! color resolution, and layer/color-aware geometry extraction.
+//! color resolution, layer/color-aware geometry extraction, and
+//! document preparation for rasterization.
 
 pub mod color;
 pub mod length;
 pub mod metadata;
 pub mod path;
+mod prepare;
 pub mod shape;
 pub mod transform;
 pub(crate) mod traverse;
@@ -379,6 +381,38 @@ pub fn filter_svg_by_color(
     }
     out.push_str(&svg_str[pos..]);
     Ok(out)
+}
+
+/// Prepare an SVG document for rasterization at a pixel size.
+///
+/// Sets the root width, height, `preserveAspectRatio` and `overflow`
+/// so that the document fills a raster of the given size. An optional
+/// `viewbox` overrides the document's viewBox.
+///
+/// When `min_stroke_px` is positive, every stroke is raised to at
+/// least that many output pixels. The walk honours presentation
+/// attributes, inline `style` declarations, inheritance, absolute
+/// length units and nested transforms. This keeps hairline artwork
+/// visible when a document is rendered at a small size.
+///
+/// The rest of the document is preserved verbatim. Returns `Err` when
+/// the SVG cannot be parsed or the raster size is zero.
+pub fn prepare_svg_for_raster(
+    svg_str: &str,
+    width_px: u32,
+    height_px: u32,
+    viewbox: Option<(f64, f64, f64, f64)>,
+    preserve_aspect_ratio: &str,
+    min_stroke_px: f64,
+) -> RaygeoResult<String> {
+    prepare::prepare_svg_for_raster(
+        svg_str,
+        width_px,
+        height_px,
+        viewbox,
+        preserve_aspect_ratio,
+        min_stroke_px,
+    )
 }
 
 /// Convert a normalised Geometry into an SVG path `d` string.

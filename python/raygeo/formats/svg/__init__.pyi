@@ -5,7 +5,8 @@ SVG parsing and geometry extraction.
 
 Extracts Geometry objects from SVG documents — either as a flat list
 or grouped by layer or by color — and provides parsers for path data
-and transforms, length handling, metadata extraction and path export.
+and transforms, length handling, metadata extraction, path export and
+document preparation for rasterization.
 """
 
 import numpy
@@ -23,6 +24,7 @@ __all__ = [
     "length",
     "metadata",
     "parse_svg_path_data",
+    "prepare_svg_for_raster",
     "svg_string_to_geometries",
     "svg_string_to_geometries_by_color",
     "svg_string_to_geometries_by_layer",
@@ -76,6 +78,32 @@ def parse_svg_path_data(path_data: str, transform: numpy.typing.NDArray[numpy.fl
     :param scale_y: Y-axis scale factor for coordinate transform.
     :returns: List of Geometry objects, one per subpath.
     :complexity: O(n) where n = length of path data
+    """
+
+def prepare_svg_for_raster(svg_str: str, width: int, height: int, viewbox: tuple[float, float, float, float] | None = None, preserve_aspect_ratio: str = 'none', min_stroke_px: float = 0) -> str:
+    r"""
+    Prepare an SVG document for rasterization at a pixel size.
+    
+    Sets the root width, height, ``preserveAspectRatio`` and
+    ``overflow`` so that the document fills a raster of the given
+    size. An optional *viewbox* overrides the document's viewBox.
+    
+    When *min_stroke_px* is positive, every stroke is raised to at
+    least that many output pixels. The walk honours presentation
+    attributes, inline ``style`` declarations, inheritance,
+    absolute length units and nested transforms. This keeps hairline
+    artwork visible when a document is rendered at a small size.
+    
+    The rest of the document is preserved verbatim.
+    
+    :param svg_str: SVG document as a string.
+    :param width: Target raster width in pixels.
+    :param height: Target raster height in pixels.
+    :param viewbox: Optional (min_x, min_y, width, height) override.
+    :param preserve_aspect_ratio: Root preserveAspectRatio value.
+    :param min_stroke_px: Minimum stroke width in output pixels.
+    :returns: The prepared SVG document as a string.
+    :complexity: O(n) where n = size of SVG document
     """
 
 def svg_string_to_geometries(svg_str: str, scale_x: float = 1, scale_y: float = 1) -> list[raygeo.geo.Geometry]:
