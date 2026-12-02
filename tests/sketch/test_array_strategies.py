@@ -61,7 +61,9 @@ def test_guide_sampling_matches_entity_discretization():
     arc = registry.add_arc(start, end, center, clockwise=False)
 
     guide_length = path_length(registry, arc)
-    polyline = registry.get_entity(arc).to_polyline(registry, 0.02)
+    arc_entity = registry.get_entity(arc)
+    assert arc_entity is not None
+    polyline = arc_entity.to_polyline(registry, 0.02)
     entity_length = sum(
         math.dist(polyline[i], polyline[i + 1])
         for i in range(len(polyline) - 1)

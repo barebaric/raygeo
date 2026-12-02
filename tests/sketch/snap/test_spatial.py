@@ -72,5 +72,6 @@ def test_index_add_all_rejects_none():
 def test_indexed_line_value_object():
     entry = IndexedLine(snap_line=_line(3.0), coordinate=3.0)
     assert entry.coordinate == 3.0
+    assert entry.snap_line is not None
     assert entry.snap_line.coordinate == 3.0
     assert IndexedLine(coordinate=1.0) < IndexedLine(coordinate=2.0)

@@ -1,5 +1,7 @@
 """Tests for the ``operates_on`` contour selection."""
 
+from typing import Any, cast
+
 import pytest
 
 from raygeo.geo import Geometry
@@ -97,7 +99,7 @@ def test_operates_on_outermost_and_open_keeps_non_nested():
 
 def test_operates_on_rejects_strings():
     with pytest.raises(TypeError):
-        contour(_mixed_part(), operates_on="everything")
+        contour(_mixed_part(), operates_on=cast(Any, "everything"))
 
 
 def test_operates_on_remove_inner_matches_outer_and_open():

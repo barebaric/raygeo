@@ -65,6 +65,7 @@ class KeepAliveServer:
         return self.port
 
     async def stop(self):
+        assert self._server is not None
         self._server.close()
         await self._server.wait_closed()
 
@@ -100,6 +101,7 @@ class ClosingServer:
         return self.port
 
     async def stop(self):
+        assert self._server is not None
         self._server.close()
         await self._server.wait_closed()
 
