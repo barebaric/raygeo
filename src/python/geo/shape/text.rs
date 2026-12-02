@@ -6,6 +6,11 @@ use pyo3_stub_gen::derive::{
 
 use crate::geo::shape::text::{
     get_font_metrics as core_get_font_metrics,
+    get_glyph_advance as core_get_glyph_advance,
+    get_glyph_for_char as core_get_glyph_for_char,
+    get_glyph_for_code as core_get_glyph_for_code,
+    get_glyph_outline as core_get_glyph_outline,
+    get_system_font_data as core_get_system_font_data,
     get_text_position as core_get_text_position,
     get_text_width as core_get_text_width, text_to_geometry,
     FontConfig as CoreFontConfig,
@@ -16,6 +21,11 @@ pub(crate) fn register(geo_shape_mod: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = PyModule::new(py, "text")?;
     m.add_class::<PyFontConfig>()?;
     m.add_function(wrap_pyfunction!(text_to_geometry_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(get_system_font_data_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(get_glyph_for_char_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(get_glyph_for_code_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(get_glyph_outline_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(get_glyph_advance_py, &m)?)?;
     geo_shape_mod.add_submodule(&m)?;
 
     let sys_modules = py.import("sys")?.getattr("modules")?;
@@ -301,4 +311,169 @@ fn text_to_geometry_py(
             inner: crate::geo::Geometry::new(),
         }),
     }
+}
+
+#[gen_stub_pyfunction(
+    python = r#"
+    import raygeo
+    import raygeo.geo.shape.text
+
+    def get_system_font_data(
+        family: str,
+        bold: bool = False,
+        italic: bool = False,
+    ) -> tuple[bytes, int]:
+        """Return the font data and face index of the closest system font.
+
+        The lookup follows :class:`FontConfig` semantics: the requested
+        family first, then generic families, then any available face.
+
+        :param family: The font family name.
+        :param bold: Prefer a bold face.
+        :param italic: Prefer an italic face.
+        :returns: The font program and the face index within it.
+        :raises ValueError: When no system font is available.
+        """
+    "#,
+    module = "raygeo.geo.shape.text"
+)]
+#[pyfunction(name = "get_system_font_data")]
+#[pyo3(signature = (family, bold=false, italic=false))]
+fn get_system_font_data_py(
+    family: &str,
+    bold: bool,
+    italic: bool,
+) -> PyResult<(Vec<u8>, u32)> {
+    core_get_system_font_data(family, bold, italic).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err("no system font is available")
+    })
+}
+
+#[gen_stub_pyfunction(
+    python = r#"
+    import raygeo
+    import raygeo.geo.shape.text
+
+    def get_glyph_for_char(
+        font_data: bytes,
+        face_index: int,
+        character: str,
+    ) -> int | None:
+        """Map a Unicode character to a glyph id through a font's cmap.
+
+        :param font_data: A TrueType/OpenType font program.
+        :param face_index: The face index within the program.
+        :param character: The character to look up.
+        :returns: The glyph id, or ``None`` when the character is not in
+            the font.
+        """
+    "#,
+    module = "raygeo.geo.shape.text"
+)]
+#[pyfunction(name = "get_glyph_for_char")]
+fn get_glyph_for_char_py(
+    font_data: &[u8],
+    face_index: u32,
+    character: char,
+) -> Option<u16> {
+    core_get_glyph_for_char(font_data, face_index, character)
+}
+
+#[gen_stub_pyfunction(
+    python = r#"
+    import raygeo
+    import raygeo.geo.shape.text
+
+    def get_glyph_for_code(
+        font_data: bytes,
+        face_index: int,
+        code: int,
+    ) -> int | None:
+        """Map a character code to a glyph id through a font's symbol cmap.
+
+        This is the lookup for symbolic fonts, whose codes are not
+        characters.
+
+        :param font_data: A TrueType/OpenType font program.
+        :param face_index: The face index within the program.
+        :param code: The character code to look up.
+        :returns: The glyph id, or ``None`` when the code is not in the
+            font.
+        """
+    "#,
+    module = "raygeo.geo.shape.text"
+)]
+#[pyfunction(name = "get_glyph_for_code")]
+fn get_glyph_for_code_py(
+    font_data: &[u8],
+    face_index: u32,
+    code: u16,
+) -> Option<u16> {
+    core_get_glyph_for_code(font_data, face_index, code)
+}
+
+#[gen_stub_pyfunction(
+    python = r#"
+    import raygeo
+    import raygeo.geo.shape.text
+
+    def get_glyph_outline(
+        font_data: bytes,
+        face_index: int,
+        glyph_id: int,
+        size_pt: float,
+    ) -> raygeo.geo.Geometry | None:
+        """Return the glyph outline of one font glyph, in points.
+
+        The outline is placed with the baseline origin at ``(0, 0)`` and Y
+        pointing up, but it is not converted to millimetres.
+
+        :param font_data: A TrueType/OpenType font program.
+        :param face_index: The face index within the program.
+        :param glyph_id: The glyph to outline.
+        :param size_pt: The glyph size in points.
+        :returns: The outline, or ``None`` when the glyph has none.
+        """
+    "#,
+    module = "raygeo.geo.shape.text"
+)]
+#[pyfunction(name = "get_glyph_outline")]
+fn get_glyph_outline_py(
+    font_data: &[u8],
+    face_index: u32,
+    glyph_id: u16,
+    size_pt: f64,
+) -> Option<crate::python::geo::geometry::Geometry> {
+    core_get_glyph_outline(font_data, face_index, glyph_id, size_pt)
+        .map(|geo| crate::python::geo::geometry::Geometry { inner: geo })
+}
+
+#[gen_stub_pyfunction(
+    python = r#"
+    import raygeo
+    import raygeo.geo.shape.text
+
+    def get_glyph_advance(
+        font_data: bytes,
+        face_index: int,
+        glyph_id: int,
+    ) -> float | None:
+        """Return a glyph's advance width as a fraction of the em square.
+
+        :param font_data: A TrueType/OpenType font program.
+        :param face_index: The face index within the program.
+        :param glyph_id: The glyph to measure.
+        :returns: The advance width, or ``None`` when the font cannot be
+            read.
+        """
+    "#,
+    module = "raygeo.geo.shape.text"
+)]
+#[pyfunction(name = "get_glyph_advance")]
+fn get_glyph_advance_py(
+    font_data: &[u8],
+    face_index: u32,
+    glyph_id: u16,
+) -> Option<f64> {
+    core_get_glyph_advance(font_data, face_index, glyph_id)
 }

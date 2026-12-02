@@ -6,6 +6,11 @@ import raygeo
 import typing
 __all__ = [
     "FontConfig",
+    "get_glyph_advance",
+    "get_glyph_for_char",
+    "get_glyph_for_code",
+    "get_glyph_outline",
+    "get_system_font_data",
     "text_to_geometry",
 ]
 
@@ -36,6 +41,70 @@ class FontConfig:
     def get_text_width(self, text: builtins.str) -> builtins.float: ...
     def get_text_position(self, text: builtins.str, index: builtins.int) -> builtins.float: ...
     def get_font_metrics(self) -> tuple[builtins.float, builtins.float, builtins.float]: ...
+
+def get_glyph_advance(font_data: bytes, face_index: int, glyph_id: int) -> float | None:
+    r"""
+    Return a glyph's advance width as a fraction of the em square.
+    
+    :param font_data: A TrueType/OpenType font program.
+    :param face_index: The face index within the program.
+    :param glyph_id: The glyph to measure.
+    :returns: The advance width, or ``None`` when the font cannot be
+        read.
+    """
+
+def get_glyph_for_char(font_data: bytes, face_index: int, character: str) -> int | None:
+    r"""
+    Map a Unicode character to a glyph id through a font's cmap.
+    
+    :param font_data: A TrueType/OpenType font program.
+    :param face_index: The face index within the program.
+    :param character: The character to look up.
+    :returns: The glyph id, or ``None`` when the character is not in
+        the font.
+    """
+
+def get_glyph_for_code(font_data: bytes, face_index: int, code: int) -> int | None:
+    r"""
+    Map a character code to a glyph id through a font's symbol cmap.
+    
+    This is the lookup for symbolic fonts, whose codes are not
+    characters.
+    
+    :param font_data: A TrueType/OpenType font program.
+    :param face_index: The face index within the program.
+    :param code: The character code to look up.
+    :returns: The glyph id, or ``None`` when the code is not in the
+        font.
+    """
+
+def get_glyph_outline(font_data: bytes, face_index: int, glyph_id: int, size_pt: float) -> raygeo.geo.Geometry | None:
+    r"""
+    Return the glyph outline of one font glyph, in points.
+    
+    The outline is placed with the baseline origin at ``(0, 0)`` and Y
+    pointing up, but it is not converted to millimetres.
+    
+    :param font_data: A TrueType/OpenType font program.
+    :param face_index: The face index within the program.
+    :param glyph_id: The glyph to outline.
+    :param size_pt: The glyph size in points.
+    :returns: The outline, or ``None`` when the glyph has none.
+    """
+
+def get_system_font_data(family: str, bold: bool = False, italic: bool = False) -> tuple[bytes, int]:
+    r"""
+    Return the font data and face index of the closest system font.
+    
+    The lookup follows :class:`FontConfig` semantics: the requested
+    family first, then generic families, then any available face.
+    
+    :param family: The font family name.
+    :param bold: Prefer a bold face.
+    :param italic: Prefer an italic face.
+    :returns: The font program and the face index within it.
+    :raises ValueError: When no system font is available.
+    """
 
 def text_to_geometry(text: str, font_config: raygeo.geo.shape.text.FontConfig = ...) -> raygeo.geo.Geometry:
     r"""

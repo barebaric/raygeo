@@ -7,6 +7,7 @@ pub(crate) mod formats;
 pub(crate) mod fstring;
 pub(crate) mod geo;
 pub(crate) mod image;
+pub(crate) mod importing;
 pub(crate) mod mesh;
 pub(crate) mod ops;
 pub(crate) mod pipeline;

@@ -44,6 +44,7 @@ class TestEntityOffsets:
         center = registry.add_point(10.0, 10.0)
         radius_pt = registry.add_point(15.0, 10.0)
         circle = registry.get_entity(registry.add_circle(center, radius_pt))
+        assert circle is not None
 
         plan = circle.plan_offset(registry, 2.0, lambda: -1)
 
@@ -60,6 +61,7 @@ class TestEntityOffsets:
         arc = registry.get_entity(
             registry.add_arc(start, end, center, clockwise=False)
         )
+        assert arc is not None
 
         plan = arc.plan_offset(registry, 1.0, lambda: -1)
 
@@ -77,6 +79,7 @@ class TestEntityOffsets:
         ellipse = registry.get_entity(
             registry.add_ellipse(center, rx_pt, ry_pt)
         )
+        assert ellipse is not None
 
         plan = ellipse.plan_offset(registry, 1.0, lambda: -1)
 
@@ -98,6 +101,7 @@ class TestEntityOffsets:
                 closed=True,
             )
         )
+        assert polygon is not None
 
         plan = polygon.plan_offset(registry, 1.0, lambda: -1)
 
@@ -117,6 +121,7 @@ class TestEntityOffsets:
                 center, handle, [(0.0, 0.0), (10.0, 0.0)], closed=False
             )
         )
+        assert polygon is not None
 
         item = polygon.as_offset_item(_Sketch(registry))
 
@@ -135,7 +140,7 @@ class TestEntityOffsets:
         )
 
         assert outline.offset(1.0, 0.02)
-        assert outline.preview_polylines(None, 1.0)
+        assert outline.preview_polylines(EntityRegistry(), 1.0)
 
     def test_polygon_frame_helpers(self):
         registry = EntityRegistry()
@@ -146,6 +151,7 @@ class TestEntityOffsets:
                 center, handle, [(0.0, 0.0), (2.0, 0.0)], closed=False
             )
         )
+        assert polygon is not None
 
         local = polygon.normalize_vertices(
             (0.0, 0.0), (1.0, 0.0), [(0.0, 0.0), (2.0, 0.0)]
@@ -170,6 +176,7 @@ class TestPlacementOffsets:
         bezier = registry.get_entity(
             registry.add_bezier(start, end, cp1=(2.0, 3.0))
         )
+        assert bezier is not None
 
         bezier.transform_offsets(_Placement())
 
@@ -182,6 +189,7 @@ class TestPlacementOffsets:
         template = registry.get_entity(
             registry.add_bezier(start, end, cp1=(2.0, 3.0))
         )
+        assert template is not None
         copy = Bezier(99, start, end, cp1=(1.0, 1.0))
 
         copy.rewrite_offsets_from(template, _Placement(mirror=True))
@@ -200,6 +208,7 @@ class TestPlacementOffsets:
                 closed=True,
             )
         )
+        assert polygon is not None
 
         polygon.transform_offsets(_Placement(mirror=True))
 
@@ -219,6 +228,7 @@ class TestTextBoxFrame:
         text_box = registry.get_entity(
             registry.add_text_box(origin, width, height, "Hi")
         )
+        assert text_box is not None
 
         assert text_box.get_frame_polygon(registry) == [
             pytest.approx((0.0, 0.0)),
@@ -240,6 +250,8 @@ class TestPointWaypoints:
         p3 = registry.add_point(20.0, 0.0)
         b1 = registry.get_entity(registry.add_bezier(p1, p2))
         b2 = registry.get_entity(registry.add_bezier(p2, p3))
+        assert b1 is not None
+        assert b2 is not None
         point = registry.get_point(p2)
         point.waypoint_type = "symmetric"
         b1.cp2 = (5.0, 3.0)
@@ -247,6 +259,7 @@ class TestPointWaypoints:
         point.apply_constraint(registry, b1, 2)
 
         b2 = registry.get_entity(b2.id)
+        assert b2 is not None
         assert b2.cp1 == pytest.approx((-5.0, -3.0))
 
     def test_smooth_constraint_preserves_other_length(self):
@@ -256,6 +269,8 @@ class TestPointWaypoints:
         p3 = registry.add_point(20.0, 0.0)
         b1 = registry.get_entity(registry.add_bezier(p1, p2))
         b2 = registry.get_entity(registry.add_bezier(p2, p3))
+        assert b1 is not None
+        assert b2 is not None
         point = registry.get_point(p2)
         point.waypoint_type = "smooth"
         b2.cp1 = (2.0, 4.0)
@@ -264,6 +279,7 @@ class TestPointWaypoints:
         point.apply_constraint(registry, b1, 2)
 
         b2 = registry.get_entity(b2.id)
+        assert b2 is not None
         assert b2.cp1 is not None
         assert math.hypot(*b2.cp1) == pytest.approx(math.hypot(2.0, 4.0))
         assert b2.cp1[0] < 0
@@ -276,6 +292,8 @@ class TestPointWaypoints:
         p3 = registry.add_point(20.0, 0.0)
         b1 = registry.get_entity(registry.add_bezier(p1, p2))
         b2 = registry.get_entity(registry.add_bezier(p2, p3))
+        assert b1 is not None
+        assert b2 is not None
         b1.cp2 = (5.0, 3.0)
 
         registry.get_point(p2).apply_constraint(registry, b1, 2)

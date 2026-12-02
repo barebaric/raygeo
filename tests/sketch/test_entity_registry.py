@@ -469,6 +469,7 @@ def test_set_point_fixed_writes_back():
     registry = EntityRegistry()
     pid = registry.add_point(1, 2)
     point = registry.get_point_object(pid)
+    assert point is not None
 
     point.fixed = True
 
@@ -503,10 +504,13 @@ def test_entity_state_write_back():
     bezier_id = registry.add_bezier(p1, p2)
 
     bezier = registry.get_entity(bezier_id)
+    assert bezier is not None
     bezier.set_state({"cp1": [3.0, 4.0], "cp2": [5.0, 6.0]})
 
-    assert registry.get_entity(bezier_id).cp1 == (3.0, 4.0)
-    assert registry.get_entity(bezier_id).cp2 == (5.0, 6.0)
+    stored = registry.get_entity(bezier_id)
+    assert stored is not None
+    assert stored.cp1 == (3.0, 4.0)
+    assert stored.cp2 == (5.0, 6.0)
 
 
 def test_constrained_status_write_back():
@@ -518,6 +522,7 @@ def test_constrained_status_write_back():
     registry.set_point_constrained(p2, True)
 
     line = registry.get_entity(line_id)
+    assert line is not None
     line.update_constrained_status(registry, [])
 
     assert registry.is_constrained(line_id) is True
@@ -530,6 +535,7 @@ def test_reference_setters_write_back():
     line_id = registry.add_line(p1, p2)
 
     line = registry.get_entity(line_id)
+    assert line is not None
     line.p1_idx = p2
     line.p2_idx = p1
 
@@ -546,6 +552,7 @@ def test_remap_references_writes_back():
     line_id = registry.add_line(p1, p2)
 
     line = registry.get_entity(line_id)
+    assert line is not None
     line.remap_references({p1: p3})
 
     assert registry.entity_to_dict(line_id)["p1_idx"] == p3

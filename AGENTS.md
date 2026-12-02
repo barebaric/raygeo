@@ -50,6 +50,7 @@ geo → ops \
 pipeline -/
 geo → sketch
 geo → formats   (leaf: no other layer imports it)
+formats → importing   (format-independent scan/parse/vectorize/layout)
 driver          (leaf: transports and protocol sessions; no ops imports)
 ```
 
@@ -62,7 +63,8 @@ Never import upward.
 | `ops`      | CNC and laser building blocks: clearing, linking, classification, Ops emission, and Ops converters (including machine-specific encoders). | plans, intents, `pipeline` runtime, device transports/sessions |
 | `pipeline` | Generic runtime to execute machining agnostic intents in a rayon thread pool.                                             | geometry, machining, `Ops`, tools, any domain |
 | `cnc`      | Plan-time orchestration: build descriptive `Plan`s (sequences of `PlanStep`s) and convert them into executable `Intent`s. | geometry algorithms                           |
-| `formats`  | File-format import and export (e.g. `coreldraw`, `svg`, `dxf`, etc.); depends only on `geo`.                              | `ops`, `cnc`, `sketch`, `pipeline`, machining |
+| `formats`  | File-format import and export (e.g. `coreldraw`, `svg`, `dxf`, `pdf`, etc.); depends only on `geo`.                        | `ops`, `cnc`, `sketch`, `pipeline`, machining |
+| `importing` | Format-independent import pipeline: manifest, parsed facts, vectorized geometry and layout matrices.                      | `ops`, `cnc`, `sketch`, `pipeline`, machining |
 | `driver`   | Device transports and protocol sessions (suche as GRBL, Marlin, Smoothie, etc.).                                          | `ops`, `cnc`, `pipeline`, geometry algorithms, encoders |
 
 # Export Policy: Explicit Paths

@@ -10,7 +10,7 @@ The crate is split into layers that depend only downward::
 
     geo  →  ops  →  cnc
       └→  sketch
-    geo  →  formats
+    geo  →  formats  →  importing
     pipeline  (generic runtime; cnc depends on it)
     driver    (transports and protocol sessions)
 
@@ -45,8 +45,12 @@ The crate is split into layers that depend only downward::
     about CNC or ops — purely generic Compute/Aggregate dispatch.
 
 ``formats`` — File-format import and export.
-    CorelDRAW, SVG, G-code and DXF readers/writers; depends only on
-    ``geo``.
+    CorelDRAW, SVG, G-code, DXF and PDF readers/writers; depends
+    only on ``geo``.
+
+``importing`` — Format-independent import pipeline.
+    Turns a format reader's facts into page bounds, layers and
+    layout matrices for the embedding application.
 
 ``driver`` — Device transports and protocol sessions.
     GRBL, Marlin, Smoothie, ESP3D, OctoPrint, xTool, Epilog, Ruida,
@@ -79,7 +83,8 @@ Submodules
 - raygeo.ops — Command sequence (Ops) manipulation and motion assembly
 - raygeo.ops.convert — Format converters and machine-code encoders
 - raygeo.sketch — Constraint solving, entities and topology
-- raygeo.formats — File-format import and export (CorelDRAW, SVG, G-code, DXF)
+- raygeo.formats — File-format import and export (CorelDRAW, SVG, G-code, DXF, PDF)
+- raygeo.importing — Format-independent scan/parse/vectorize/layout pipeline
 - raygeo.cnc — CNC orchestration (Plans, Intents, pipeline glue)
 - raygeo.pipeline — Generic runtime intent-tree executor
 - raygeo.driver — Machine drivers, discovery and remote daemon
@@ -124,6 +129,7 @@ from . import formats
 from . import fstring
 from . import geo
 from . import image
+from . import importing
 from . import mesh
 from . import ops
 from . import pipeline
@@ -139,6 +145,7 @@ __all__ = [
     "fstring",
     "geo",
     "image",
+    "importing",
     "init_logging",
     "mesh",
     "ops",
