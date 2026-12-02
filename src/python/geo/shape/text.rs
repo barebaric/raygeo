@@ -345,10 +345,8 @@ fn get_system_font_data_py(
     italic: bool,
 ) -> PyResult<(Vec<u8>, u32)> {
     core_get_system_font_data(family, bold, italic).ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err(
-                "no system font is available",
-            )
-        })
+        pyo3::exceptions::PyValueError::new_err("no system font is available")
+    })
 }
 
 #[gen_stub_pyfunction(

@@ -182,6 +182,8 @@ def test_import_pdf_flatten_honors_the_layer_filter():
         ),
     )
 
+    assert everything.vectorized is not None
+    assert merged.vectorized is not None
     all_commands = dict(everything.vectorized.geometries_by_layer)[
         "__default__"
     ].rect()

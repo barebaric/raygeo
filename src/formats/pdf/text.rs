@@ -35,7 +35,9 @@ use super::content::{
     PdfIssue,
     PdfIssueCode::{FontNotEmbedded, FontUnsupported, TextUnsupported},
 };
-use super::encodings::{self, EncodingTable, GLYPH_UNICODE};
+use super::encodings;
+use super::encodings::glyph_names::GLYPH_UNICODE;
+use super::encodings::EncodingTable;
 use super::info::{decode_pdf_string, parse_number};
 
 /// Upper bound for a decoded font program or ToUnicode CMap.
@@ -526,9 +528,9 @@ fn load_simple(
         } else if built_in {
             get_base_encoding(b"ZapfDingbatsEncoding")
         } else if is_truetype {
-            &encodings::WIN_ANSI_ENCODING
+            &encodings::win_ansi::WIN_ANSI_ENCODING
         } else {
-            &encodings::STANDARD_ENCODING
+            &encodings::standard::STANDARD_ENCODING
         };
         Some(build_simple_encoding(document, dictionary, default))
     };
@@ -798,12 +800,14 @@ fn clean_family(base_font: &str) -> String {
 
 fn get_base_encoding(name: &[u8]) -> &'static EncodingTable {
     match name {
-        b"MacRomanEncoding" => &encodings::MAC_ROMAN_ENCODING,
-        b"WinAnsiEncoding" => &encodings::WIN_ANSI_ENCODING,
-        b"SymbolEncoding" => &encodings::SYMBOL_ENCODING,
-        b"ZapfDingbatsEncoding" => &encodings::ZAPF_DINGBATS_ENCODING,
-        b"MacExpertEncoding" => &encodings::MAC_EXPERT_ENCODING,
-        _ => &encodings::STANDARD_ENCODING,
+        b"MacRomanEncoding" => &encodings::mac_roman::MAC_ROMAN_ENCODING,
+        b"WinAnsiEncoding" => &encodings::win_ansi::WIN_ANSI_ENCODING,
+        b"SymbolEncoding" => &encodings::symbol::SYMBOL_ENCODING,
+        b"ZapfDingbatsEncoding" => {
+            &encodings::zapf_dingbats::ZAPF_DINGBATS_ENCODING
+        }
+        b"MacExpertEncoding" => &encodings::mac_expert::MAC_EXPERT_ENCODING,
+        _ => &encodings::standard::STANDARD_ENCODING,
     }
 }
 
