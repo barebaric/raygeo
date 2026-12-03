@@ -402,3 +402,58 @@ def test_adaptive_clearing_renamed_fields():
         safe_z=2.0,
     )
     assert hasattr(result, "ops")
+
+
+def test_loose_area_tolerance_is_capped_to_the_pocket_area():
+    """A loose absolute area_tolerance must not let a machineable notch
+    stand.
+
+    area_tolerance is an absolute mm² budget, so a value sized for a
+    small pocket lets a real island of floor through on a large one:
+    with 50 mm² on this 200 × 200 pocket the engine stopped with a
+    13 × 10 mm notch uncut at the far corner.  The effective budget is
+    capped by a fraction of the reachable tool-centre area, so the
+    stopping point scales with the work instead of the constant.
+
+    The test pins the observable outcome: the uncut area near the
+    corner must stay below the cap, whatever tolerance the caller asks
+    for.
+    """
+    boundary = _rect(0, 0, 200, 200)
+    # 64-gon to match the published demo example exactly; the seed's
+    # vertex count shifts the toolpath, and with a 32-gon this pocket
+    # happens to clear its corner anyway, hiding the defect.
+    seed = [_circle(0, 0, 20, n=64)]
+
+    # A deliberately absurd budget: 50 mm² on a ~36 100 mm² pocket.
+    part = Part.from_polygons(boundary, initial=seed)
+    adaptive_clearing(
+        part,
+        tool_radius=5.0,
+        step_over=3.0,
+        target_z=-5.0,
+        safe_z=2.0,
+        max_deflection_deg=15.0,
+        wall_margin=1.0,
+        area_tolerance=50.0,
+    )
+
+    # The notch sits at the far corner from the seed.  Measure the
+    # uncut area there; before the cap it was ~43 mm² of solid floor.
+    from raygeo.geo.shape.polygon import (
+        get_polygon_area,
+        get_polygons_group_intersection,
+    )
+
+    region = StockRegion(boundary=boundary)
+    remaining = part.cleared.remaining(region)
+    corner = _rect(-88.5, -90.0, 13.0, 10.0)
+    uncut = sum(
+        get_polygon_area(q)
+        for q in get_polygons_group_intersection(remaining, [corner])
+        if len(q) >= 3
+    )
+    assert uncut < 5.0, (
+        f"left a {uncut:.1f} mm² notch uncut in the corner despite the "
+        "reachable-area cap on area_tolerance"
+    )
