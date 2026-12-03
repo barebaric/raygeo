@@ -14,7 +14,8 @@
 //! their glyphs directly. ToUnicode CMaps are honoured where they are the
 //! only way to identify a glyph.
 //!
-//! Type 3 fonts, Type 1 font programs, vertical writing and non-Identity
+//! Type 3 fonts paint their glyphs by interpreting their `/CharProcs`
+//! content streams. Type 1 font programs, vertical writing and non-Identity
 //! CMaps are reported as unsupported.
 
 use std::collections::HashMap;
@@ -38,7 +39,7 @@ use super::content::{
 use super::encodings;
 use super::encodings::glyph_names::GLYPH_UNICODE;
 use super::encodings::EncodingTable;
-use super::info::{decode_pdf_string, parse_number};
+use super::info::{decode_pdf_string, parse_matrix, parse_number};
 
 /// Upper bound for a decoded font program or ToUnicode CMap.
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -262,6 +263,16 @@ impl FontSource {
     }
 }
 
+/// The glyph procedures and coordinate mapping of a Type 3 font.
+pub(crate) struct Type3Font {
+    /// Transforms glyph space into 1-unit text space (`/FontMatrix`).
+    pub matrix: Matrix,
+    /// Glyph procedures keyed by glyph name (`/CharProcs`).
+    pub char_procs: HashMap<String, Object>,
+    /// Optional font-level `/Resources` dictionary.
+    pub resources: Option<Dictionary>,
+}
+
 /// One font resource, ready to turn character codes into outlines.
 pub(crate) struct PdfFont {
     /// The font's `/BaseFont` name, for issue reports.
@@ -271,6 +282,8 @@ pub(crate) struct PdfFont {
     source: Option<FontSource>,
     /// The closest system font.
     system: Option<FontSource>,
+    /// Type 3 glyph procedures and matrix, if this is a Type 3 font.
+    pub type3: Option<Type3Font>,
     to_unicode: HashMap<u16, String>,
     widths: HashMap<u16, f64>,
     /// Width of Type 0 glyphs that `/W` does not list.
@@ -281,6 +294,14 @@ pub(crate) struct PdfFont {
 }
 
 impl PdfFont {
+    pub(crate) fn glyph_name_for(&self, code: u16) -> Option<&str> {
+        self.encoding.as_ref()?.get_glyph_name(code)
+    }
+
+    pub(crate) fn raw_width_for(&self, code: u16) -> f64 {
+        self.widths.get(&code).copied().unwrap_or(0.0)
+    }
+
     fn get_codes(&self, bytes: &[u8]) -> Vec<u16> {
         match self.kind {
             FontKind::Simple => {
@@ -425,12 +446,17 @@ fn resolve_glyph_unicode(name: &str) -> Option<char> {
     if let (Some(single), None) = (characters.next(), characters.next()) {
         return Some(single);
     }
-    let digits = name
+    if let Some(character) = name
         .strip_prefix("uni")
         .or_else(|| name.strip_prefix('u'))
-        .filter(|digits| (4..=6).contains(&digits.len()))?;
-    if digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return char::from_u32(u32::from_str_radix(digits, 16).ok()?);
+        .filter(|digits| {
+            (4..=6).contains(&digits.len())
+                && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+        .and_then(char::from_u32)
+    {
+        return Some(character);
     }
     let found = GLYPH_UNICODE
         .binary_search_by(|(candidate, _)| {
@@ -477,6 +503,7 @@ pub(crate) fn load_font(
         b"Type0" => load_type0(document, dictionary),
         b"TrueType" => load_simple(document, dictionary, true),
         b"Type1" | b"MMType1" => load_simple(document, dictionary, false),
+        b"Type3" => load_type3(document, dictionary),
         other => {
             let other = String::from_utf8_lossy(other).into_owned();
             unsupported(format!("font subtype /{other} is not supported"))
@@ -540,6 +567,7 @@ fn load_simple(
         kind: FontKind::Simple,
         source,
         system,
+        type3: None,
         to_unicode: read_to_unicode_map(document, dictionary),
         widths: read_simple_widths(document, dictionary),
         default_width: missing_width,
@@ -547,6 +575,66 @@ fn load_simple(
         cid_to_gid: None,
     };
     (font, issues)
+}
+
+fn load_type3(
+    document: &Document,
+    dictionary: &Dictionary,
+) -> (PdfFont, Vec<PdfIssue>) {
+    let name = get_name(document, dictionary, b"Name")
+        .map(|name| String::from_utf8_lossy(&name).into_owned())
+        .unwrap_or_default();
+    let matrix = dictionary
+        .get_deref(b"FontMatrix", document)
+        .ok()
+        .and_then(|object| match object {
+            Object::Array(items) if items.len() == 6 => {
+                let values: Option<Vec<f64>> = items
+                    .iter()
+                    .map(|item| parse_finite_number(document, item))
+                    .collect();
+                values.map(|values| parse_matrix(&values))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| parse_matrix(&[0.001, 0.0, 0.0, 0.001, 0.0, 0.0]));
+    let mut char_procs = HashMap::new();
+    if let Ok(Object::Dictionary(procs)) =
+        dictionary.get_deref(b"CharProcs", document)
+    {
+        for (glyph_name, value) in procs.iter().take(MAX_ENTRIES) {
+            char_procs.insert(
+                String::from_utf8_lossy(glyph_name).into_owned(),
+                value.clone(),
+            );
+        }
+    }
+    let resources = match dictionary.get_deref(b"Resources", document) {
+        Ok(Object::Dictionary(resources)) => Some(resources.clone()),
+        _ => None,
+    };
+    let encoding = Some(build_simple_encoding(
+        document,
+        dictionary,
+        &encodings::standard::STANDARD_ENCODING,
+    ));
+    let font = PdfFont {
+        name,
+        kind: FontKind::Simple,
+        source: None,
+        system: None,
+        type3: Some(Type3Font {
+            matrix,
+            char_procs,
+            resources,
+        }),
+        to_unicode: read_to_unicode_map(document, dictionary),
+        widths: read_simple_widths(document, dictionary),
+        default_width: 0.0,
+        encoding,
+        cid_to_gid: None,
+    };
+    (font, Vec::new())
 }
 
 fn load_type0(
@@ -613,6 +701,7 @@ fn load_type0(
         kind: FontKind::Type0,
         source,
         system,
+        type3: None,
         to_unicode: read_to_unicode_map(document, dictionary),
         widths: read_cid_widths(document, descendant),
         default_width: dictionary
@@ -633,6 +722,7 @@ impl PdfFont {
             kind: FontKind::Simple,
             source: None,
             system: None,
+            type3: None,
             to_unicode: HashMap::new(),
             widths: HashMap::new(),
             default_width: 0.0,

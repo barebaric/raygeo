@@ -42,6 +42,7 @@ class PdfIssue:
         r"""
         The issue as an English sentence.
         """
+    def __repr__(self) -> builtins.str: ...
 
 @typing.final
 class PdfPage:
