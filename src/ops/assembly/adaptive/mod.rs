@@ -955,7 +955,36 @@ pub fn adaptive_clearing(
         // should never block convergence even if `remaining_area`
         // is non-zero.  Wall-band slivers are the residual the
         // stepper chases without making progress.
-        let frag_total = face.cleared.total_area();
+        //
+        // The pre-check compares cleared area against `valid_total` for
+        // THIS run's boundary, so it must count only material inside
+        // that boundary.  A region-scoped pass inherits the whole face's
+        // fragments (see `clear_by_regions`), and summing them
+        // unfiltered lets a sibling region's progress pay for this one:
+        // the pass then exits on its first iteration believing the work
+        // is already done.  That is how the dumbbell example's second
+        // lobe was skipped outright.
+        // The pre-check compares cleared area against `valid_total` for
+        // THIS run's boundary, so it must count only material inside it.
+        // A region-scoped pass inherits the whole face's fragments (see
+        // `clear_by_regions`); summing them unfiltered lets a sibling
+        // region's progress pay for this one, and the pass exits on its
+        // first iteration believing the work is already done — which is
+        // how the dumbbell example's second lobe was skipped outright.
+        let frag_total = face
+            .cleared
+            .fragments()
+            .iter()
+            .flat_map(|f| {
+                get_polygons_group_intersection(
+                    std::slice::from_ref(f),
+                    &valid_tool_area,
+                )
+            })
+            .filter(|p| p.len() >= 3)
+            .map(|p| get_polygon_area(&p))
+            .sum::<f64>()
+            .min(valid_total);
         if frag_total >= valid_total - area_tolerance && {
             // Material counts as actionable when the tool centre can reach
             // it at full depth: inside the valid tool-centre region and
