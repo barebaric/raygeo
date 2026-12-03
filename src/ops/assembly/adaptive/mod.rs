@@ -347,6 +347,37 @@ fn build_region_face(
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
+/// Fraction of the reachable tool-centre area that may be left uncut
+/// when deciding the pocket is converged.
+///
+/// `area_tolerance` is an absolute mm² budget, which cannot tell a
+/// harmless sliver from a machineable notch: on a 36 100 mm² pocket a
+/// caller-supplied 50 mm² lets a 13 × 10 mm island of floor through
+/// untouched.  Capping the budget at a fraction of the area actually
+/// being cleared makes the stopping point scale with the work instead
+/// of with an arbitrary constant.
+///
+/// 0.005 % clears such notches (measured: the demo pocket needs
+/// ≲ 3.6 mm², i.e. ≲ 0.01 % of its reachable area) while still
+/// forgiving the thin wall slivers the tolerance exists for.
+pub const AREA_TOLERANCE_FRACTION: f64 = 0.00005;
+
+/// Effective uncut-area budget for a run over `valid_total` reachable
+/// square millimetres.
+///
+/// The caller's [`AdaptiveClearingSpec::area_tolerance`] is honoured
+/// when it is already stricter than the fraction cap, so explicit
+/// tight values keep working; the cap only prevents a loose absolute
+/// budget from swallowing real material.
+pub fn effective_area_tolerance(requested: f64, valid_total: f64) -> f64 {
+    let cap = valid_total * AREA_TOLERANCE_FRACTION;
+    if valid_total > 0.0 {
+        requested.min(cap).max(0.0)
+    } else {
+        requested.max(0.0)
+    }
+}
+
 /// Target cut-area per unit distance for the engagement solver.
 ///
 /// Computes the exact crescent area (`disk(c2) − disk(c1)`) that falls
@@ -610,7 +641,9 @@ fn handle_stall(
         .face
         .cleared
         .actionable_remaining(&s.face.stock_region, step_length * 1.5);
-    if clipped_remaining < opts.area_tolerance {
+    if clipped_remaining
+        < effective_area_tolerance(opts.area_tolerance, valid_total)
+    {
         dbg_log!(
             "EXIT  reason=converged(close-enough)  step_count={}  \
              resume_count={}  iter={}  frag_total={:.3}  \
@@ -701,7 +734,12 @@ pub fn adaptive_clearing(
     // ── 1. Pre-process ────────────────────────────────────────────
     let (valid_tool_area, valid_total) =
         compute_inset_region(&pocket_boundary, opts.tool_radius, &islands);
-    if valid_tool_area.is_empty() || valid_total <= opts.area_tolerance {
+    // Uncut-area budget for every convergence decision in this run: the
+    // caller's request, capped by a fraction of the reachable area so a
+    // loose absolute value cannot let a machineable notch stand.
+    let area_tolerance =
+        effective_area_tolerance(opts.area_tolerance, valid_total);
+    if valid_tool_area.is_empty() || valid_total <= area_tolerance {
         return Ok(AssemblyMeta {
             start: ToolPose {
                 pos: Point3D::ZERO,
@@ -918,7 +956,7 @@ pub fn adaptive_clearing(
         // is non-zero.  Wall-band slivers are the residual the
         // stepper chases without making progress.
         let frag_total = face.cleared.total_area();
-        if frag_total >= valid_total - opts.area_tolerance && {
+        if frag_total >= valid_total - area_tolerance && {
             // Material counts as actionable when the tool centre can reach
             // it at full depth: inside the valid tool-centre region and
             // deeper than the leave-behind width. Slivers in the wall band
@@ -940,7 +978,7 @@ pub fn adaptive_clearing(
                     .filter(|p| p.len() >= 3)
                     .map(get_polygon_area)
                     .sum();
-            actionable < opts.area_tolerance
+            actionable < area_tolerance
         } {
             dbg_log!(
                 "EXIT  reason=converged  step_count={}  resume_count={}  \
