@@ -69,7 +69,9 @@ pub fn read_page_geometry(
     let mut interpreter = Interpreter {
         document: &document,
         fonts: HashMap::new(),
+        char_procs: HashMap::new(),
         forms: Vec::new(),
+        type3_depth: 0,
     };
     interpreter.run(&content, resources, &state, &mut Vec::new(), &mut sink);
 
@@ -377,8 +379,12 @@ struct Interpreter<'a> {
     document: &'a Document,
     /// Fonts by resource dictionary and name.
     fonts: HashMap<(usize, Vec<u8>), Arc<PdfFont>>,
+    /// Decoded Type 3 glyph procedures by stream object id.
+    char_procs: HashMap<ObjectId, Option<Arc<Vec<u8>>>>,
     /// The form XObjects being expanded, outermost first.
     forms: Vec<ObjectId>,
+    /// Current nesting depth of Type 3 glyph procedures.
+    type3_depth: usize,
 }
 
 impl Interpreter<'_> {
@@ -494,7 +500,9 @@ impl Interpreter<'_> {
                     if let Some(bytes) =
                         operands.first().and_then(get_string_operand)
                     {
-                        self.paint_text(&mut text, &state, layers, sink, bytes);
+                        self.paint_text(
+                            &mut text, &state, resources, layers, sink, bytes,
+                        );
                     }
                 }
                 "'" => {
@@ -505,7 +513,9 @@ impl Interpreter<'_> {
                     if let Some(bytes) =
                         operands.first().and_then(get_string_operand)
                     {
-                        self.paint_text(&mut text, &state, layers, sink, bytes);
+                        self.paint_text(
+                            &mut text, &state, resources, layers, sink, bytes,
+                        );
                     }
                 }
                 "\"" => {
@@ -524,7 +534,9 @@ impl Interpreter<'_> {
                     if let Some(bytes) =
                         operands.get(2).and_then(get_string_operand)
                     {
-                        self.paint_text(&mut text, &state, layers, sink, bytes);
+                        self.paint_text(
+                            &mut text, &state, resources, layers, sink, bytes,
+                        );
                     }
                 }
                 "TJ" => {
@@ -532,7 +544,8 @@ impl Interpreter<'_> {
                         for item in items {
                             if let Some(bytes) = get_string_operand(item) {
                                 self.paint_text(
-                                    &mut text, &state, layers, sink, bytes,
+                                    &mut text, &state, resources, layers, sink,
+                                    bytes,
                                 );
                             } else if let Some(text) = text.as_mut() {
                                 if let Some(amount) =
@@ -669,10 +682,11 @@ impl Interpreter<'_> {
     }
 
     fn paint_text(
-        &self,
+        &mut self,
         text: &mut Option<TextObject>,
         state: &GState,
-        layers: &[Option<String>],
+        resources: Option<&Dictionary>,
+        layers: &mut Vec<Option<String>>,
         sink: &mut PageSink,
         bytes: &[u8],
     ) {
@@ -682,6 +696,10 @@ impl Interpreter<'_> {
         let Some(font) = state.text.font.clone() else {
             return;
         };
+        if font.type3.is_some() {
+            self.paint_type3_text(text, state, resources, layers, sink, bytes);
+            return;
+        }
         let budget = sink.budget();
         let geometry = sink.geometry(&get_effective_layer(layers));
         let count =
@@ -696,6 +714,122 @@ impl Interpreter<'_> {
         if count.truncated {
             sink.cut_off("too many path commands");
         }
+    }
+
+    fn paint_type3_text(
+        &mut self,
+        text: &mut TextObject,
+        state: &GState,
+        resources: Option<&Dictionary>,
+        layers: &mut Vec<Option<String>>,
+        sink: &mut PageSink,
+        bytes: &[u8],
+    ) {
+        let Some(font) = state.text.font.clone() else {
+            return;
+        };
+        let Some(type3) = font.type3.as_ref() else {
+            return;
+        };
+        if state.text.font_size <= 0.0 || !state.text.font_size.is_finite() {
+            return;
+        }
+        if self.type3_depth >= MAX_FORM_DEPTH {
+            sink.cut_off("Type 3 fonts nested too deeply");
+            return;
+        }
+        let text_render = Matrix::from_cols_arrays([
+            [state.text.font_size * state.text.horizontal_scale, 0.0, 0.0],
+            [0.0, state.text.font_size, state.text.rise],
+            [0.0, 0.0, 1.0],
+        ]);
+        let char_resources = type3.resources.as_ref().or(resources);
+
+        self.type3_depth += 1;
+        for &byte in bytes {
+            if sink.commands >= MAX_COMMANDS {
+                sink.cut_off("too many path commands");
+                break;
+            }
+            let code = u16::from(byte);
+            if !matches!(state.text.render_mode, 3 | 7) {
+                if let Some(name) = font.glyph_name_for(code) {
+                    if let Some(object) = type3.char_procs.get(name) {
+                        if let Some(content) =
+                            self.read_char_proc(object, name, sink)
+                        {
+                            let char_state = GState {
+                                ctm: state.ctm
+                                    * text.matrix
+                                    * text_render
+                                    * type3.matrix,
+                                dash: state.dash.clone(),
+                                dash_phase: state.dash_phase,
+                                text: TextState::default(),
+                            };
+                            self.run(
+                                &content,
+                                char_resources,
+                                &char_state,
+                                layers,
+                                sink,
+                            );
+                        }
+                    }
+                }
+            }
+            let width = font.raw_width_for(code);
+            let (dx, dy) = type3.matrix.transform_vector(width, 0.0);
+            let mut advance_x =
+                dx * state.text.font_size + state.text.char_spacing;
+            if code == 32 {
+                advance_x += state.text.word_spacing;
+            }
+            advance_x *= state.text.horizontal_scale;
+            let advance_y = dy * state.text.font_size;
+            text.matrix =
+                text.matrix * Matrix::from_translation(advance_x, advance_y);
+        }
+        self.type3_depth -= 1;
+    }
+
+    fn read_char_proc(
+        &mut self,
+        object: &Object,
+        name: &str,
+        sink: &mut PageSink,
+    ) -> Option<Arc<Vec<u8>>> {
+        let id = match object {
+            Object::Reference(id) => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = id {
+            if let Some(cached) = self.char_procs.get(&id) {
+                return cached.clone();
+            }
+        }
+        let content = match self.document.dereference(object) {
+            Ok((_, Object::Stream(stream))) => {
+                match stream.decompressed_content_with_limit(MAX_CONTENT_BYTES)
+                {
+                    Ok(bytes) => Some(Arc::new(bytes)),
+                    Err(_) => {
+                        sink.issue(PdfIssue::with_detail(
+                            PdfIssueCode::ContentDamaged,
+                            format!(
+                                "Type 3 glyph /{name} could not be decoded"
+                            ),
+                        ));
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some(id) = id {
+            self.char_procs.insert(id, content.clone());
+        }
+        content
     }
 
     /// Paints the current path. Only strokes are dashed; fills keep the

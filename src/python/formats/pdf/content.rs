@@ -1,5 +1,7 @@
 use pyo3::prelude::*;
-use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pyfunction};
+use pyo3_stub_gen::derive::{
+    gen_stub_pyclass, gen_stub_pyfunction, gen_stub_pymethods,
+};
 
 use crate::formats::pdf::content::{
     read_page_geometry as read_page_core, PdfIssue, PdfPage,
@@ -38,6 +40,19 @@ pub struct PyPdfIssue {
     /// The issue as an English sentence.
     #[pyo3(get)]
     pub message: String,
+}
+
+#[gen_stub_pymethods]
+#[pymethods]
+impl PyPdfIssue {
+    fn __repr__(&self) -> String {
+        match &self.detail {
+            Some(detail) => {
+                format!("PdfIssue(code={:?}, detail={:?})", self.code, detail)
+            }
+            None => format!("PdfIssue(code={:?})", self.code),
+        }
+    }
 }
 
 impl From<PdfIssue> for PyPdfIssue {

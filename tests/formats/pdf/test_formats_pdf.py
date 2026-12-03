@@ -518,3 +518,113 @@ def test_issues_are_structured():
     assert issue.code == "dotted_lines"
     assert issue.detail is None
     assert issue.message
+    assert "dotted_lines" in repr(issue)
+
+
+def _pdf_with_objects(objects):
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = {}
+    for number in sorted(objects):
+        offsets[number] = len(out)
+        out += f"{number} 0 obj\n".encode() + objects[number] + b"\nendobj\n"
+    xref = len(out)
+    largest = max(offsets) + 1
+    out += f"xref\n0 {largest}\n".encode() + b"0000000000 65535 f \n"
+    for number in range(1, largest):
+        if number in offsets:
+            out += f"{offsets[number]:010d} 00000 n \n".encode()
+        else:
+            out += b"0000000000 65535 f \n"
+    out += (
+        b"trailer\n<< /Size "
+        + str(largest).encode()
+        + b" /Root 1 0 R >>\nstartxref\n"
+        + str(xref).encode()
+        + b"\n%%EOF\n"
+    )
+    return bytes(out)
+
+
+def _stream(body):
+    return (
+        b"<< /Length "
+        + str(len(body)).encode()
+        + b" >>\nstream\n"
+        + body
+        + b"\nendstream"
+    )
+
+
+def test_type3_font_outlines_and_empty_glyphs_are_extracted():
+    widths = [300] + [0] * 32 + [600]
+    widths_bytes = b" ".join(str(w).encode() for w in widths)
+    data = _pdf_with_objects(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100]"
+            b" /Resources << /Font << /F3 5 0 R >> >> /Contents 4 0 R >>",
+            4: _stream(b"BT /F3 20 Tf 10 50 Td (A A) Tj ET"),
+            5: b"<< /Type /Font /Subtype /Type3"
+            b" /FontBBox [0 0 600 700]"
+            b" /FontMatrix [0.001 0 0 0.001 0 0]"
+            b" /CharProcs << /A 6 0 R /space 7 0 R >>"
+            b" /Encoding << /Type /Encoding /Differences [32 /space 65 /A] >>"
+            b" /FirstChar 32 /LastChar 65"
+            b" /Widths [" + widths_bytes + b"] >>",
+            6: _stream(b"600 0 d0 0 0 500 700 re f"),
+            7: _stream(b"300 0 0 0 0 0 d1"),
+        }
+    )
+
+    page = read_page_geometry(data)
+
+    assert page.issues == []
+    _name, geometry = page.layers[0]
+    assert geometry.rect() == pytest.approx((10, 50, 38, 64))
+
+
+def test_type3_font_recursion_is_bounded():
+    data = _pdf_with_objects(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100]"
+            b" /Resources << /Font << /F3 5 0 R >> >> /Contents 4 0 R >>",
+            4: _stream(b"BT /F3 20 Tf 10 50 Td (A) Tj ET"),
+            5: b"<< /Type /Font /Subtype /Type3"
+            b" /FontBBox [0 0 600 700]"
+            b" /FontMatrix [0.001 0 0 0.001 0 0]"
+            b" /CharProcs << /A 6 0 R >>"
+            b" /Encoding << /Type /Encoding /Differences [65 /A] >>"
+            b" /FirstChar 65 /LastChar 65 /Widths [600] >>",
+            6: _stream(b"600 0 d0 BT /F3 1 Tf (A) Tj ET"),
+        }
+    )
+
+    page = read_page_geometry(data)
+
+    assert any(issue.code == "page_too_complex" for issue in page.issues)
+
+
+def test_glyph_name_lookup_resolves_adobe_glyph_list():
+    data = _pdf_with_objects(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100]"
+            b" /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+            4: _stream(b"BT /F1 20 Tf 10 50 Td (A A) Tj ET"),
+            5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+            b" /Encoding << /Type /Encoding /Differences"
+            b" [32 /space 65 /hyphen] >> >>",
+        }
+    )
+
+    page = read_page_geometry(data)
+
+    assert [issue.code for issue in page.issues] == ["font_not_embedded"]
+    _name, geometry = page.layers[0]
+    assert not geometry.is_empty()
+    x0, _y0, x1, _y1 = geometry.rect()
+    assert x1 - x0 > 12
