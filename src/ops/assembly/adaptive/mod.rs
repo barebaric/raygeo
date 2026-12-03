@@ -446,12 +446,22 @@ fn handle_stall(
     valid_total: f64,
 ) -> RaygeoResult<StallResult> {
     // Stall path: commit batch + clear blacklist (stuck already did).
+    //
+    // A wiped blacklist must mean real progress: at least one healthy
+    // step's worth of new material since the last resume.  A `> 0`
+    // check here lets float-noise slivers from a failed resume re-eligibilise
+    // the very candidate that just stalled, and the same point is then
+    // re-picked — and re-fails — for the rest of the run.
     if stalled {
         if *s.steps_since_batch > 0 {
             s.face.cleared.commit_batch_local();
             *s.steps_since_batch = 0;
         }
-        if s.face.cleared.total_area() - *s.last_resume_area > 0.0 {
+        let progress_target =
+            target_area_per_distance(opts.tool_radius, advance, step_length)
+                * step_length;
+        if s.face.cleared.total_area() - *s.last_resume_area >= progress_target
+        {
             s.resume_blacklist.clear();
         }
     }
@@ -1023,7 +1033,12 @@ pub fn adaptive_clearing(
                     face.cleared.commit_batch_local();
                     steps_since_batch = 0;
                 }
-                if face.cleared.total_area() - last_resume_area > 0.0 {
+                // Same bar as the stall path: only real progress (one
+                // healthy step's worth of new material) may re-eligibilise
+                // blacklisted resume candidates.
+                if face.cleared.total_area() - last_resume_area
+                    >= target_area_pd * step_length
+                {
                     resume_blacklist.clear();
                 }
                 stuck_triggered = true;
@@ -1134,12 +1149,13 @@ pub fn adaptive_clearing(
         );
         prev_pos = tool.pos;
         // Clear blacklist only when area growth since the last resume
-        // exceeds the engagement at the current tool position.  Tiny
-        // engagement-noise growth (a fraction of the tool disk overlapping
-        // the boundary) will not clear it, preventing repeated same-point
-        // resumes.
+        // reaches one healthy step's worth of new material.  The old
+        // yardstick — the engagement at the current tool position —
+        // reads zero at exactly the stalls the blacklist exists for,
+        // so float-noise slivers kept re-eligibilising the candidate
+        // that just failed, and the same point was re-picked forever.
         let area_growth = face.cleared.total_area() - last_resume_area;
-        if area_growth >= eng.area {
+        if area_growth >= target_area_pd * step_length {
             resume_blacklist.clear();
         }
     }
@@ -1202,10 +1218,25 @@ fn initial_pose(
     };
 
     let pos = poly[0];
-    let radial = pos - centre;
-    let radial_angle = radial.y.atan2(radial.x);
-    let tangent_angle =
-        normalize_angle_signed(radial_angle + std::f64::consts::FRAC_PI_2);
+    // The radial+90° tangent is only correct on circular rings: at a
+    // convex corner of a square/rectangular ring it bisects the corner
+    // and points straight into the interior, so the very first step
+    // lands deeply over-engaged and trips the resume machinery.  Use
+    // the ring's own edge direction instead — the first non-degenerate
+    // segment leaving `pos` is the local CCW frontier tangent, which
+    // the caller mirrors for CW cutting.
+    let tangent_angle = poly[1..]
+        .iter()
+        .find_map(|p| {
+            let d = p.distance(pos);
+            (d > 1e-9).then(|| (p.y - pos.y).atan2(p.x - pos.x))
+        })
+        .unwrap_or_else(|| {
+            let radial = pos - centre;
+            normalize_angle_signed(
+                radial.y.atan2(radial.x) + std::f64::consts::FRAC_PI_2,
+            )
+        });
 
     (Point3D::new(pos.x, pos.y, z), tangent_angle)
 }
