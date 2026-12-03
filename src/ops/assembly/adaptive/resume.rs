@@ -532,13 +532,18 @@ pub fn emit_resume_travel(
     cut_state: &State,
     out_route_details: Option<&mut [u8; 4]>,
 ) -> RaygeoResult<routing::RouteSource> {
-    let (_boundary, islands) = face.extract_boundary();
-
     // Obstacles = remaining (uncut) material + islands (permanent no-go zones).
     // Clip remaining to the tool-centre envelope so that thin wall slivers
     // (which are unreachable by the tool centre and too narrow to matter)
     // are not treated as routing obstacles.  Interior uncut islands are
     // kept and correctly avoided.
+    //
+    // The islands come from the stock region, not from the raw part
+    // geometry: the plan layer buffers region-scoped islands by
+    // `wall_margin` (the boundary arrives eroded to match), so routes
+    // checked against the raw islands would skim straight through the
+    // margin ring that every cutting pass respects.
+    let islands = face.stock_region.islands.clone();
     let envelope = cleared.envelope(&face.stock_region, opts.tool_radius);
     let mut obstacles = if envelope.is_empty() {
         cleared.remaining(&face.stock_region)

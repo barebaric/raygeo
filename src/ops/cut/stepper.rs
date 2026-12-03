@@ -160,10 +160,6 @@ pub fn step(
                 .max(0.0)
                 .sqrt();
     let slot_ceiling = full_crescent * 0.95;
-    // Max engagement: the cut_area above which the tool is taking too
-    // heavy a bite.  85 % of the full crescent — above corner-wrap
-    // transients (~60 %) but below the slot ceiling (95 %).
-    let max_engagement = full_crescent * 0.85;
     let floor = target_area * 0.3;
 
     step_inner(
@@ -173,7 +169,6 @@ pub fn step(
         predicted_angle,
         opts,
         floor,
-        max_engagement,
         slot_ceiling,
     )
 }
@@ -195,7 +190,6 @@ fn step_inner(
     predicted_angle: f64,
     opts: &StepperOptions,
     floor: f64,
-    max_engagement: f64,
     slot_ceiling: f64,
 ) -> StepResult {
     let base_dir = Point::new(heading.cos(), heading.sin());
@@ -430,27 +424,28 @@ fn step_inner(
     //    on both sides (a slot).  ~100° of the perimeter is in contact
     //    with new material.  → `LostEngagement` (hard ceiling).
     //
-    // 3. **Over-engaged but not a slot** (`best_area > max_engagement`
-    //    and no candidate converged on target): the tool is taking too
-    //    heavy a bite.  → `LostEngagement` (reposition via resume).
-    //
-    // 4. **Wrong-dominated** (`best_wrong_dominated`): the best
+    // 3. **Wrong-dominated** (`best_wrong_dominated`): the best
     //    candidate has most material on the wrong side.  The solver
     //    already prevented convergence; now also block acceptance.
     //    → `LostEngagement` (reposition via resume).
     //
+    // Over-engagement short of the slot ceiling is deliberately NOT a
+    // stall.  Wrapping a convex corner — an island corner, a pocket
+    // shoulder — transiently pushes the bite well past the target with
+    // no lower-bite path around the corner, and stalling there sends
+    // the resume machinery teleporting the tool backwards across
+    // already-cleared territory to re-walk the same corridor (the
+    // corner shuttle).  The slot ceiling remains the hard stop.
+    //
     // Only under-engagement triggers the lookahead override; slot
     // overload and wrong-dominated are hard stops.
     let under_engaged = best_area < floor;
-    let mut status = if under_engaged
-        || best_area > slot_ceiling
-        || (best_area > max_engagement && exit_reason != "converged")
-        || best_wrong_dominated
-    {
-        StepStatus::LostEngagement
-    } else {
-        StepStatus::Ok
-    };
+    let mut status =
+        if under_engaged || best_area > slot_ceiling || best_wrong_dominated {
+            StepStatus::LostEngagement
+        } else {
+            StepStatus::Ok
+        };
 
     // Floor-suppression lookahead: if the only reason for
     // LostEngagement is under-engagement (below floor), probe one step
