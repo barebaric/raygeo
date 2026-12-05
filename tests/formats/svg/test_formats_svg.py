@@ -228,6 +228,27 @@ class TestSvgUseAndDefs:
         rect = geos[0].rect()
         assert rect == (0.0, 0.0, 10.0, 10.0)
 
+    @pytest.mark.parametrize(
+        ("attrs", "expected"),
+        [
+            ('href="#plain"', [(0.0, 0.0, 10.0, 10.0)]),
+            ('xlink:href="#legacy"', [(20.0, 0.0, 40.0, 20.0)]),
+            ('xlink:href="#legacy" href="#plain"', [(0.0, 0.0, 10.0, 10.0)]),
+            ('href="#plain" xlink:href="#legacy"', [(0.0, 0.0, 10.0, 10.0)]),
+            ('other:href="#plain" xlink:href="#legacy"', [(20.0, 0.0, 40.0, 20.0)]),
+            ('other:href="#plain"', []),
+        ],
+    )
+    def test_use_href_namespace_precedence(self, attrs, expected):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" '
+            'xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:other="urn:other">'
+            '<defs><path id="plain" d="M 0 0 L 10 0 L 10 10 Z"/>'
+            '<path id="legacy" d="M 20 0 L 40 0 L 40 20 Z"/></defs>'
+            f'<use {attrs}/></svg>'
+        )
+        assert [geo.rect() for geo in svg_string_to_geometries(svg)] == expected
+
     def test_use_transform_applied(self):
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" '
