@@ -768,3 +768,20 @@ class TestFormTree:
 
         assert [name for name, _ in read.forms[0].layers] == ["Layer A"]
         assert [name for name, _ in read.output.layers] == ["Layer A"]
+
+    def test_a_form_that_draws_and_places_forms_is_kept_nested(self):
+        data = (ASSETS / "nested-forms.pdf").read_bytes()
+
+        [outer] = read_page_geometry_with_forms(data).forms
+
+        assert outer.name == "Fm0"
+        assert [geo.rect() for _, geo in outer.layers] == [
+            (20.0, 20.0, 140.0, 140.0)
+        ]
+        assert [child.name for child in outer.children] == ["In1", "In2"]
+        assert [geo.rect() for _, geo in outer.children[0].layers] == [
+            (30.0, 30.0, 60.0, 60.0)
+        ]
+        assert [geo.rect() for _, geo in outer.children[1].layers] == [
+            (105.0, 105.0, 120.0, 120.0)
+        ]

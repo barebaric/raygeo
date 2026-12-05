@@ -203,6 +203,6 @@ or the page does not exist.
 | _Returns_    | `formats.pdf.content.PageRead` | The flattened page, the nested forms and the content outside the forms. |
 | _Complexity_ |                                | O(n) where n = size of the page's content streams                       |
 
-![Nested forms, each kept where the page places it](images/formats-pdf-content-form-tree.png)
+![A form that draws a frame and places two drawn forms](images/formats-pdf-content-form-tree.png)
 
-*Nested forms, each kept where the page places it*
+*A form that draws a frame and places two drawn forms*
