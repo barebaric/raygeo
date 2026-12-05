@@ -623,7 +623,6 @@ impl RemoteSession {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            self.job_running.store(false, Ordering::SeqCst);
             self.finish_job(Err(RemoteError::new(
                 RemoteErrorKind::Device,
                 message.clone(),
@@ -643,10 +642,7 @@ impl RemoteSession {
             WireEvent::State(state) => {
                 *self.state.lock().unwrap() = state.clone();
             }
-            WireEvent::JobFinished => {
-                self.job_running.store(false, Ordering::SeqCst);
-                self.finish_job(Ok(()));
-            }
+            WireEvent::JobFinished => self.finish_job(Ok(())),
             _ => {}
         }
         self.emit(decoded);
@@ -657,7 +653,9 @@ impl RemoteSession {
     }
 
     fn finish_job(&self, result: Result<(), RemoteError>) {
-        if let Some(sender) = self.job_done.lock().unwrap().take() {
+        let mut job_done = self.job_done.lock().unwrap();
+        self.job_running.store(false, Ordering::SeqCst);
+        if let Some(sender) = job_done.take() {
             let _ = sender.send(result);
         }
     }
@@ -774,7 +772,15 @@ impl RemoteSession {
             *self.job_done.lock().unwrap() = None;
             return check_reply(&reply);
         }
-        self.job_running.store(true, Ordering::SeqCst);
+        {
+            // The reader may have handled JobFinished while this task was
+            // waiting to resume after the reply. Serialize with finish_job
+            // so a late acknowledgement cannot mark a completed job running.
+            let job_done = self.job_done.lock().unwrap();
+            if job_done.is_some() {
+                self.job_running.store(true, Ordering::SeqCst);
+            }
+        }
         rx.await
             .map_err(|_| RemoteError::from("connection lost"))??;
         Ok(())

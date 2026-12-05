@@ -391,6 +391,58 @@ async def test_tls_token_roundtrip():
             pass
 
 
+
+async def test_job_finished_before_run_acknowledgement():
+    events = EventRecorder()
+
+    async def handler(reader, writer):
+        try:
+            await protocol.write_frame(
+                writer,
+                {
+                    "type": protocol.WELCOME,
+                    "payload": {"protocol": protocol.PROTOCOL_VERSION},
+                },
+            )
+            while True:
+                request = await protocol.read_frame(reader)
+                request_type = request["type"]
+                payload = {}
+                if request_type == protocol.SESSION_OPEN:
+                    payload["session_id"] = "test-session"
+                elif request_type == protocol.SESSION_COMMAND:
+                    assert request["payload"]["method"] == "run"
+                    await protocol.write_frame(
+                        writer,
+                        {
+                            "type": protocol.EVENT,
+                            "payload": {
+                                "seq": 1,
+                                "event": {"kind": "job_finished"},
+                            },
+                        },
+                    )
+                    # Send the acknowledgement only after the client has
+                    # processed the completion event.
+                    await events.wait_for(DriverEvent.JobFinished)
+                await protocol.write_frame(
+                    writer, {"id": request["id"], "ok": True, "payload": payload}
+                )
+                if request_type == protocol.SESSION_DETACH:
+                    break
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async with await asyncio.start_server(handler, "127.0.0.1", 0) as server:
+        proxy = make_proxy(server_port(server), events)
+        try:
+            await asyncio.wait_for(proxy.run(""), timeout=10)
+            assert not proxy.job_running
+        finally:
+            await asyncio.wait_for(proxy.aclose(), timeout=10)
+
+
 async def test_version_mismatch_refused():
     async def handler(reader, writer):
         try:
