@@ -30,6 +30,13 @@ pub enum RaygeoError {
     #[error("SVG path data is empty")]
     SvgEmptyPath,
 
+    /// An SVG document has no group at the requested path.
+    #[error("the SVG has no group at path {path:?}")]
+    SvgGroupNotFound {
+        /// The path that named no group.
+        path: Vec<usize>,
+    },
+
     // ── DXF / Input ──────────────────────────────────────────────
     /// The DXF file is not a well-formed sequence of group codes.
     #[error("failed to parse DXF: {0}")]
@@ -175,7 +182,8 @@ impl From<RaygeoError> for pyo3::PyErr {
         match &err {
             RaygeoError::SvgParseError(_)
             | RaygeoError::SvgInvalidPath(_)
-            | RaygeoError::SvgEmptyPath => {
+            | RaygeoError::SvgEmptyPath
+            | RaygeoError::SvgGroupNotFound { .. } => {
                 PyValueError::new_err(err.to_string())
             }
             RaygeoError::DxfParseError(_)

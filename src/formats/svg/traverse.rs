@@ -303,7 +303,130 @@ fn add_to_bucket(
     }
 }
 
-// ── Group tree extraction ─────────────────────────────────────────
+// ── Group filtering ───────────────────────────────────────────────
+
+/// The groups directly inside `node`, in document order, without the
+/// hidden ones.
+fn visible_group_children<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+) -> Vec<roxmltree::Node<'a, 'input>> {
+    node.children()
+        .filter(|child| child.is_element())
+        .filter(|child| child.tag_name().name() == "g")
+        .filter(|child| !is_hidden(child))
+        .collect()
+}
+
+/// Whether `node` draws something of its own, not counting what the
+/// groups inside it draw.
+///
+/// A container that is not a group is transparent, so its shapes count
+/// as the shapes of `node`.
+fn draws_its_own(node: roxmltree::Node) -> bool {
+    for child in node.children() {
+        if !child.is_element() || is_hidden(&child) {
+            continue;
+        }
+        let tag = child.tag_name().name();
+        if is_non_rendering_container(tag) || tag == "g" {
+            continue;
+        }
+        if tag == "use" || is_shape(tag) {
+            return true;
+        }
+        if draws_its_own(child) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the group tree reports `node`.
+///
+/// This mirrors the walk exactly: a group is reported when it has
+/// buckets of its own or a group inside it that is reported, and any
+/// other group is left out.
+fn is_reported_group(node: roxmltree::Node) -> bool {
+    if draws_its_own(node) {
+        return true;
+    }
+    visible_group_children(node)
+        .into_iter()
+        .any(is_reported_group)
+}
+
+/// The groups directly inside `node` that the group tree reports, in
+/// document order.
+fn reported_groups<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+) -> Vec<roxmltree::Node<'a, 'input>> {
+    visible_group_children(node)
+        .into_iter()
+        .filter(|child| is_reported_group(*child))
+        .collect()
+}
+
+/// The node the path names, or `None` when the document has no group
+/// there.
+///
+/// The path numbers groups the way the group tree reports them, so a
+/// caller can address any group it read from
+/// [`svg_string_to_group_tree`].
+pub(crate) fn resolve_group_path<'a, 'input>(
+    root: roxmltree::Node<'a, 'input>,
+    path: &[usize],
+) -> Option<roxmltree::Node<'a, 'input>> {
+    let mut node = root;
+    for step in path {
+        node = *reported_groups(node).get(*step)?;
+    }
+    Some(node)
+}
+
+/// Whether `node` sits in the subtree of `ancestor`.
+fn holds(ancestor: roxmltree::Node, node: roxmltree::Node) -> bool {
+    node.ancestors().any(|each| each.id() == ancestor.id())
+}
+
+/// Collects the byte ranges a filter for `target` removes.
+///
+/// Only what the target draws is kept. Walking down, a group is kept
+/// when it is the target, or when the target sits inside it, so the
+/// shapes of the groups on the way down are removed and the part keeps
+/// its place. Every other group is removed whole.
+///
+/// What sits outside every group is removed too: it belongs to the
+/// document rather than to any group, so a caller reports it as
+/// content of its own.
+pub(crate) fn collect_group_remove_ranges(
+    node: roxmltree::Node,
+    target: roxmltree::Node,
+    at_target: bool,
+    remove: &mut Vec<Range<usize>>,
+) {
+    for child in node.children() {
+        if !child.is_element() {
+            continue;
+        }
+        let tag = child.tag_name().name();
+        if is_non_rendering_container(tag) {
+            continue;
+        }
+        if tag == "g" {
+            if child.id() == target.id() {
+                collect_group_remove_ranges(child, target, true, remove);
+            } else if holds(child, target) {
+                collect_group_remove_ranges(child, target, false, remove);
+            } else {
+                remove.push(child.range());
+            }
+            continue;
+        }
+        if !at_target && !holds(child, target) {
+            remove.push(child.range());
+        }
+    }
+}
 
 /// Geometry collected per layer key.
 type ShapeBuckets = BTreeMap<String, Geometry>;
@@ -346,6 +469,7 @@ pub(crate) fn traverse_group_tree(
             root,
             Matrix::identity(),
             "",
+            &[],
             &mut buckets,
             &mut children,
         );
@@ -378,6 +502,11 @@ impl GroupWalk {
     /// container is transparent: its children are placed as if they were
     /// `node`'s own.
     ///
+    /// `path` addresses `node`: one index per `<g>` above it, each the
+    /// position of that group among the groups its own parent reports.
+    /// A group reports the path it was found under, so a filter can
+    /// name any group the tree holds.
+    ///
     /// `layer_key` is the key of the top-level group the content sits in,
     /// or empty outside every one. A group is top-level when `node` is
     /// the document root.
@@ -386,6 +515,7 @@ impl GroupWalk {
         node: roxmltree::Node,
         parent_tfm: Matrix,
         layer_key: &str,
+        path: &[usize],
         buckets: &mut ShapeBuckets,
         children: &mut Vec<SvgGroup>,
     ) {
@@ -408,7 +538,9 @@ impl GroupWalk {
                 } else {
                     layer_key
                 };
-                let group = self.group(child, id, combined, key);
+                let mut child_path = path.to_vec();
+                child_path.push(children.len());
+                let group = self.group(child, id, combined, key, &child_path);
                 if !group.buckets.is_empty() || !group.children.is_empty() {
                     children.push(group);
                 }
@@ -417,7 +549,9 @@ impl GroupWalk {
             } else if is_shape(tag) {
                 self.add_shape(child, combined, layer_key, buckets);
             } else {
-                self.children_of(child, combined, layer_key, buckets, children);
+                self.children_of(
+                    child, combined, layer_key, path, buckets, children,
+                );
             }
         }
     }
@@ -429,18 +563,21 @@ impl GroupWalk {
         id: &str,
         tfm: Matrix,
         layer_key: &str,
+        path: &[usize],
     ) -> SvgGroup {
         let mut group = SvgGroup {
             id: id.to_string(),
             label: group_label(node, id),
             buckets: Vec::new(),
             children: Vec::new(),
+            path: path.to_vec(),
         };
         let mut buckets = ShapeBuckets::new();
         self.children_of(
             node,
             tfm,
             layer_key,
+            path,
             &mut buckets,
             &mut group.children,
         );
@@ -542,7 +679,6 @@ impl GroupWalk {
         }
     }
 }
-
 /// Recursively collect the byte ranges of shape elements whose resolved
 /// color bucket does not include `color_key`.
 ///
