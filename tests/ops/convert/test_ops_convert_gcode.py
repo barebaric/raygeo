@@ -369,7 +369,7 @@ def test_noop_travel_op_map_is_empty():
     ops.job_end()
     result = _encode(ops)
     raw = _spans(result)
-    spans = [struct.unpack_from("<II", raw, i) for i in range(0, len(raw), 8)]
+    spans = [struct.unpack_from("=II", raw, i) for i in range(0, len(raw), 8)]
     start, length = spans[2]
     assert length == 0
     assert start == spans[1][0] + spans[1][1]
@@ -548,14 +548,14 @@ def test_custom_line_op_map_covers_emitted_line():
     ops.job_end()
     result = _encode(ops)
     raw = _spans(result)
-    spans = [struct.unpack_from("<II", raw, i) for i in range(0, len(raw), 8)]
+    spans = [struct.unpack_from("=II", raw, i) for i in range(0, len(raw), 8)]
     lines = _text(result).splitlines()
 
     start, length = spans[1]
     assert length == 1
     assert lines[start] == "M101"
 
-    line_map = struct.unpack_from(f"<{len(lines)}i", _line_ops(result))
+    line_map = struct.unpack_from(f"={len(lines)}i", _line_ops(result))
     assert line_map[start] == 1
 
 
