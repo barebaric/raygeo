@@ -209,34 +209,6 @@ fn alarm_code_to_device_error(alarm_code: &str) -> DeviceError {
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.setattr("__doc__", MODULE_DOC)?;
-    m.add(
-        "__all__",
-        vec![
-            "parse_state",
-            "parse_version",
-            "parse_ver",
-            "parse_opt_info",
-            "parse_opt_flags",
-            "parse_msg",
-            "parse_board",
-            "extract_device_name",
-            "extract_device_name_from_output",
-            "is_grbl_output",
-            "strip_gcode_comments",
-            "split_realtime_commands",
-            "gcode_to_p_number",
-            "version_supports_single_axis_homing",
-            "parse_grbl_settings",
-            "parse_setting_pairs",
-            "parse_wcs_line",
-            "parse_probe_line",
-            "parse_grbl_parser_state",
-            "detect_unit_system_from_settings",
-            "is_report_in_inches",
-            "error_code_to_device_error",
-            "alarm_code_to_device_error",
-        ],
-    )?;
     m.add_function(pyo3::wrap_pyfunction!(parse_state, m.clone())?)?;
     m.add_function(pyo3::wrap_pyfunction!(parse_version, m.clone())?)?;
     m.add_function(pyo3::wrap_pyfunction!(parse_ver, m.clone())?)?;

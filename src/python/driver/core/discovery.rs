@@ -286,31 +286,6 @@ pub fn register(core_mod: &Bound<'_, PyModule>) -> PyResult<()> {
          driver-facing subsystem (declarations, channels, engine, \
          session).",
     )?;
-    discovery_mod.add(
-        "__all__",
-        vec![
-            "scan_serial_ports",
-            "scan_mdns_services",
-            "local_subnets",
-            "subnet_hosts",
-            "scan_subnet",
-            "find_subnet_devices",
-            "DeviceIdentity",
-            "DiscoveredDevice",
-            "device_key",
-            "ports",
-            "spec",
-            "fingerprints",
-            "serial_scan",
-            "mdns_scan",
-            "serial_channel",
-            "mdns_channel",
-            "raygeo_channel",
-            "daemon",
-            "engine",
-            "session",
-        ],
-    )?;
     discovery_mod
         .add_function(wrap_pyfunction!(scan_serial_ports, &discovery_mod)?)?;
     discovery_mod

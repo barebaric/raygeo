@@ -25,7 +25,6 @@ pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let module = PyModule::new(py, "geometry")?;
     module.setattr("__doc__", MODULE_DOC)?;
-    module.add("__all__", vec!["BarcodeStyle", "to_geometry"])?;
     module.add_class::<PyBarcodeStyle>()?;
     register_functions!(module, to_geometry_py);
     parent.add_submodule(&module)?;

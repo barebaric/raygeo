@@ -414,23 +414,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let svg_mod = PyModule::new(m.py(), "svg")?;
 
     svg_mod.setattr("__doc__", MODULE_DOC)?;
-    svg_mod.add(
-        "__all__",
-        vec![
-            "geometry_to_svg_path",
-            "parse_svg_path_data",
-            "svg_string_to_geometries",
-            "svg_string_to_geometry",
-            "svg_string_to_geometries_by_layer",
-            "svg_string_to_geometry_by_layer",
-            "svg_string_to_geometries_by_color",
-            "svg_string_to_geometry_by_color",
-            "filter_svg_by_color",
-            "length",
-            "metadata",
-            "transform",
-        ],
-    )?;
 
     svg_mod.add_function(wrap_pyfunction!(
         py_svg_string_to_geometries,

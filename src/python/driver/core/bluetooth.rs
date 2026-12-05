@@ -98,15 +98,6 @@ pub fn register(core_mod: &Bound<'_, PyModule>) -> PyResult<()> {
     let module = PyModule::new(py, "bluetooth")?;
     module
         .setattr("__doc__", "Bluetooth SPP enumeration and address helpers.")?;
-    module.add(
-        "__all__",
-        vec![
-            "BluetoothDeviceInfo",
-            "is_supported",
-            "list_paired_devices",
-            "normalize_address",
-        ],
-    )?;
     module.add_class::<BluetoothDeviceInfo>()?;
     module.add_function(wrap_pyfunction!(list_paired_devices, &module)?)?;
     module.add_function(wrap_pyfunction!(is_supported, &module)?)?;

@@ -145,7 +145,6 @@ fn py_read_page_geometry(
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let sub = PyModule::new(m.py(), "content")?;
     sub.setattr("__doc__", MODULE_DOC)?;
-    sub.add("__all__", vec!["PdfIssue", "PdfPage", "read_page_geometry"])?;
     sub.add_class::<PyPdfIssue>()?;
     sub.add_class::<PyPdfPage>()?;
     sub.add_function(wrap_pyfunction!(py_read_page_geometry, &sub)?)?;

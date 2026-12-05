@@ -19,7 +19,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let epilog_mod = PyModule::new(py, "epilog")?;
 
     epilog_mod.setattr("__doc__", MODULE_DOC)?;
-    epilog_mod.add("__all__", vec!["EpilogDriver"])?;
     epilog_mod.add_class::<driver::PyEpilogDriver>()?;
 
     m.add_submodule(&epilog_mod)?;

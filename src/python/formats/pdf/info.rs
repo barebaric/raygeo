@@ -162,10 +162,6 @@ fn py_read_layers(data: &[u8]) -> PyResult<Vec<PyPdfLayer>> {
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let sub = PyModule::new(m.py(), "info")?;
     sub.setattr("__doc__", MODULE_DOC)?;
-    sub.add(
-        "__all__",
-        vec!["PdfInfo", "PdfLayer", "is_pdf", "read_info", "read_layers"],
-    )?;
     sub.add_class::<PyPdfInfo>()?;
     sub.add_class::<PyPdfLayer>()?;
     sub.add_function(wrap_pyfunction!(py_is_pdf, &sub)?)?;

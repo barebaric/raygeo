@@ -22,7 +22,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ruida_mod = PyModule::new(py, "ruida")?;
 
     ruida_mod.setattr("__doc__", MODULE_DOC)?;
-    ruida_mod.add("__all__", vec!["RuidaDriver", "encode_script"])?;
     ruida_mod.add_class::<driver::PyRuidaDriver>()?;
     ruida_mod
         .add_function(wrap_pyfunction!(encode_script, ruida_mod.clone())?)?;

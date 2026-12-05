@@ -195,7 +195,6 @@ impl PyGrblSerialSimpleDriver {
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.setattr("__doc__", MODULE_DOC)?;
-    m.add("__all__", vec!["GrblSerialSimpleDriver"])?;
     m.add_class::<PyGrblSerialSimpleDriver>()?;
     Ok(())
 }

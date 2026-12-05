@@ -25,7 +25,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let dxf_mod = PyModule::new(py, "dxf")?;
 
     dxf_mod.setattr("__doc__", MODULE_DOC)?;
-    dxf_mod.add("__all__", vec!["reader", "writer"])?;
 
     reader::register(&dxf_mod)?;
     writer::register(&dxf_mod)?;
