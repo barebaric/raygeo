@@ -61,6 +61,15 @@ label: str
 
 The group's Inkscape label, else its `id`.
 
+### `path`
+
+```python
+path: list[int]
+```
+
+Where the group sits, one index per `<g>` above it. Pass it to `filter_svg_group` to render this
+group on its own.
+
 ## Functions
 
 ### `filter_svg_by_color()`
@@ -85,6 +94,40 @@ verbatim. Useful for rendering a color layer's base image.
 | `color_attr` | `formats.svg.color.ColorAttr = raygeo.formats.svg.color.ColorAttr.ANY` | Color attribute to bucket by.                              |
 | _Returns_    | `str`                                                                  | The filtered SVG document as a string.                     |
 | _Complexity_ |                                                                        | O(n) where n = size of SVG document                        |
+
+### `filter_svg_group()`
+
+```python
+filter_svg_group(svg_str: str, path: list[int]) -> str
+```
+
+Return a copy of the SVG containing only what one group draws.
+
+The group is addressed by the path the group tree reports it under: one step per `<g>` on the way
+down, each the index of the group among the groups directly inside its parent. The empty path is the
+whole document. This is the order `svg_string_to_group_tree` walks, so a caller can number the
+groups it reads and filter by those numbers.
+
+Everything the group draws is kept, and nothing else: the shapes of the groups it sits in are
+removed, while its transforms still place it where it belongs. Content outside every `<g>` belongs
+to the document rather than to the group, so it is removed too.
+
+Useful for rendering one group's part of a page without the parts of its neighbours.
+
+The empty path is the whole document and is returned unchanged.
+
+**Raises:** `ValueError` — When the SVG cannot be parsed, or has no
+
+```
+group at `path`.
+```
+
+| Parameter    | Type        | Description                                           |
+| ------------ | ----------- | ----------------------------------------------------- |
+| `svg_str`    | `str`       | SVG document as a string.                             |
+| `path`       | `list[int]` | Position of the group, one index per enclosing level. |
+| _Returns_    | `str`       | The filtered SVG document as a string.                |
+| _Complexity_ |             | O(n) where n = size of SVG document                   |
 
 ### `geometry_to_svg_path()`
 
@@ -295,6 +338,9 @@ sits in (an empty key outside every one), or its color. A key appears only when 
 
 A group without shapes and without groups of its own is left out. The shapes a `<use>` element
 references belong to the group holding the `<use>`.
+
+Each group reports its `path`, one index per `<g>` above it. `filter_svg_group` takes that path, so
+a caller can render any group the tree reports on its own.
 
 | Parameter    | Type                                                                    | Description                                            |
 | ------------ | ----------------------------------------------------------------------- | ------------------------------------------------------ |

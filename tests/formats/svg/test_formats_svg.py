@@ -4,6 +4,7 @@ import pytest
 from raygeo.formats.svg import (
     GroupKey,
     filter_svg_by_color,
+    filter_svg_group,
     geometry_to_svg_path,
     parse_svg_path_data,
     svg_string_to_geometries,
@@ -251,7 +252,7 @@ class TestSvgUseAndDefs:
             'xmlns:other="urn:other">'
             '<defs><path id="plain" d="M 0 0 L 10 0 L 10 10 Z"/>'
             '<path id="legacy" d="M 20 0 L 40 0 L 40 20 Z"/></defs>'
-            f'<use {attrs}/></svg>'
+            f"<use {attrs}/></svg>"
         )
         assert [
             geo.rect() for geo in svg_string_to_geometries(svg)
@@ -1770,3 +1771,107 @@ def test_undefined_entity_reference_still_fails():
     svg = '<svg xmlns="http://www.w3.org/2000/svg">&undefined;</svg>'
     with pytest.raises(ValueError):
         svg_string_to_geometries_by_layer(svg, 1.0, 1.0)
+
+
+class TestFilterSvgGroup:
+    """``filter_svg_group`` keeps one group and nothing else."""
+
+    @staticmethod
+    def _svg(body):
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" '
+            'width="100" height="100">'
+            f"{body}</svg>"
+        )
+
+    SVG = (
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        'width="100" height="100">'
+        '<rect x="70" y="70" width="5" height="5"/>'
+        '<g id="layer">'
+        '<rect x="0" y="0" width="1" height="1"/>'
+        '<g id="part"><rect x="10" y="10" width="2" height="2"/></g>'
+        '<g id="other"><rect x="20" y="20" width="3" height="3"/></g>'
+        "</g>"
+        '<g id="second"><rect x="40" y="40" width="4" height="4"/></g>'
+        "</svg>"
+    )
+
+    @staticmethod
+    def _rects(svg):
+        return svg.count("<rect")
+
+    def test_keeps_only_the_group(self):
+        out = filter_svg_group(self.SVG, [0, 0])
+        assert self._rects(out) == 1
+        assert 'x="10"' in out
+
+    def test_removes_the_content_of_the_groups_around_it(self):
+        out = filter_svg_group(self.SVG, [0, 0])
+        assert 'x="0"' not in out
+        assert 'x="20"' not in out
+        assert 'x="40"' not in out
+
+    def test_removes_content_outside_every_group(self):
+        out = filter_svg_group(self.SVG, [0, 0])
+        assert 'x="70"' not in out
+
+    def test_keeps_a_group_with_its_own_content(self):
+        out = filter_svg_group(self.SVG, [1])
+        assert self._rects(out) == 1
+        assert 'x="40"' in out
+
+    def test_keeps_a_group_that_draws_and_holds_one(self):
+        out = filter_svg_group(self.SVG, [0])
+        assert self._rects(out) == 1
+        assert 'x="0"' in out
+
+    def test_keeps_definitions_and_the_root(self):
+        svg = self._svg(
+            '<defs><linearGradient id="g"/></defs>'
+            '<g id="a"><rect width="1" height="1" fill="url(#g)"/></g>'
+        )
+        out = filter_svg_group(svg, [0])
+        assert "<defs>" in out
+        assert 'width="100"' in out
+        assert 'fill="url(#g)"' in out
+
+    def test_empty_path_is_the_document(self):
+        assert filter_svg_group(self.SVG, []) == self.SVG
+
+    def test_a_path_with_no_group_raises(self):
+        with pytest.raises(ValueError):
+            filter_svg_group(self.SVG, [7])
+        with pytest.raises(ValueError):
+            filter_svg_group(self.SVG, [1, 0])
+
+    def test_skips_a_group_that_draws_nothing(self):
+        svg = self._svg(
+            '<g id="empty"><g id="empty-too"/></g>'
+            '<g id="drawn"><rect width="1" height="1"/></g>'
+        )
+        groups = svg_string_to_group_tree(svg)[1]
+        assert [group.id for group in groups] == ["drawn"]
+        assert filter_svg_group(svg, groups[0].path).count("<rect") == 1
+
+    def test_every_reported_path_names_its_group(self):
+        for group in self._walk(svg_string_to_group_tree(self.SVG)[1]):
+            out = filter_svg_group(self.SVG, group.path)
+            rects = self._rects(out)
+            expected = len(group.buckets) or sum(
+                1 for _ in self._walk(group.children)
+            )
+            assert rects == pytest.approx(expected), group.id
+
+    @staticmethod
+    def _walk(groups):
+        for group in groups:
+            yield group
+            yield from TestFilterSvgGroup._walk(group.children)
+
+    def test_group_paths_address_their_own_groups(self):
+        groups = svg_string_to_group_tree(self.SVG)[1]
+        layer, second = groups
+        assert layer.path == [0]
+        assert layer.children[0].path == [0, 0]
+        assert second.path == [1]

@@ -25,6 +25,7 @@ __all__ = [
     "SvgGroup",
     "color",
     "filter_svg_by_color",
+    "filter_svg_group",
     "geometry_to_svg_path",
     "length",
     "metadata",
@@ -66,6 +67,12 @@ class SvgGroup:
         r"""
         The groups directly inside it, in document order.
         """
+    @property
+    def path(self) -> builtins.list[builtins.int]:
+        r"""
+        Where the group sits, one index per ``<g>`` above it. Pass it to
+        ``filter_svg_group`` to render this group on its own.
+        """
 
 @typing.final
 class GroupKey(enum.Enum):
@@ -98,6 +105,36 @@ def filter_svg_by_color(svg_str: str, color_key: str, color_attr: raygeo.formats
                       '_no_color').
     :param color_attr: Color attribute to bucket by.
     :returns: The filtered SVG document as a string.
+    :complexity: O(n) where n = size of SVG document
+    """
+
+def filter_svg_group(svg_str: str, path: list[int]) -> str:
+    r"""
+    Return a copy of the SVG containing only what one group draws.
+    
+    The group is addressed by the path the group tree reports it
+    under: one step per ``<g>`` on the way down, each the index of
+    the group among the groups directly inside its parent. The
+    empty path is the whole document. This is the order
+    ``svg_string_to_group_tree`` walks, so a caller can number the
+    groups it reads and filter by those numbers.
+    
+    Everything the group draws is kept, and nothing else: the shapes
+    of the groups it sits in are removed, while its transforms still
+    place it where it belongs. Content outside every ``<g>`` belongs
+    to the document rather than to the group, so it is removed too.
+    
+    Useful for rendering one group's part of a page without the
+    parts of its neighbours.
+    
+    The empty path is the whole document and is returned unchanged.
+    
+    :param svg_str: SVG document as a string.
+    :param path: Position of the group, one index per enclosing
+        level.
+    :returns: The filtered SVG document as a string.
+    :raises ValueError: When the SVG cannot be parsed, or has no
+        group at ``path``.
     :complexity: O(n) where n = size of SVG document
     """
 
@@ -235,6 +272,10 @@ def svg_string_to_group_tree(svg_str: str, scale_x: float = 1, scale_y: float = 
     A group without shapes and without groups of its own is left out.
     The shapes a ``<use>`` element references belong to the group
     holding the ``<use>``.
+    
+    Each group reports its ``path``, one index per ``<g>`` above it.
+    ``filter_svg_group`` takes that path, so a caller can render any
+    group the tree reports on its own.
     
     :param svg_str: SVG document as a string.
     :param scale_x: X-axis scale factor for coordinate transform.

@@ -19,8 +19,8 @@ use crate::error::{RaygeoError, RaygeoResult};
 use crate::formats::svg::color::ColorAttr;
 use crate::formats::svg::path::PathBuildContext;
 use crate::formats::svg::traverse::{
-    collect_color_remove_ranges, traverse, traverse_by_color,
-    traverse_group_tree,
+    collect_color_remove_ranges, collect_group_remove_ranges,
+    resolve_group_path, traverse, traverse_by_color, traverse_group_tree,
 };
 use crate::geo::geometry::Geometry;
 use crate::geo::matrix::Matrix;
@@ -380,6 +380,10 @@ pub struct SvgGroup {
     pub buckets: Vec<(String, Geometry)>,
     /// The groups directly inside it, in document order.
     pub children: Vec<SvgGroup>,
+    /// Where the group sits: one index per `<g>` above it, each the
+    /// position of that group among the groups its own parent reports.
+    /// The empty path is the document root.
+    pub path: Vec<usize>,
 }
 
 /// The shapes outside every `<g>`, and the groups directly inside the
@@ -433,6 +437,51 @@ pub fn filter_svg_by_color(
 
     let mut remove: Vec<Range<usize>> = Vec::new();
     collect_color_remove_ranges(root, mode, color_key, &mut remove);
+    remove.sort_by_key(|r| r.start);
+
+    let mut out = String::with_capacity(svg_str.len());
+    let mut pos = 0usize;
+    for range in remove {
+        if range.start >= pos {
+            out.push_str(&svg_str[pos..range.start]);
+            pos = range.end;
+        }
+    }
+    out.push_str(&svg_str[pos..]);
+    Ok(out)
+}
+
+/// Return a copy of `svg_str` containing only what one group draws.
+///
+/// The group is addressed by its `path`, which numbers the groups the
+/// way [`svg_string_to_group_tree`] reports them: one step per `<g>`
+/// on the way down, the empty path being the document itself.
+///
+/// Everything the group draws is kept, and nothing else: the shapes of
+/// the groups it sits in are removed, so only that part renders, while
+/// its transforms still place it where it belongs. Content outside
+/// every group belongs to the document rather than to the group, so it
+/// is removed as well.
+///
+/// The empty path is the document itself and is returned unchanged.
+///
+/// Returns `Err` when the SVG cannot be parsed or has no group at
+/// `path`.
+pub fn filter_svg_group(svg_str: &str, path: &[usize]) -> RaygeoResult<String> {
+    let doc = parse_xml(svg_str)
+        .map_err(|e| RaygeoError::SvgParseError(format!("{e}")))?;
+    let root = doc.root_element();
+    if path.is_empty() {
+        return Ok(svg_str.to_string());
+    }
+    let Some(target) = resolve_group_path(root, path) else {
+        return Err(RaygeoError::SvgGroupNotFound {
+            path: path.to_vec(),
+        });
+    };
+
+    let mut remove: Vec<Range<usize>> = Vec::new();
+    collect_group_remove_ranges(root, target, false, &mut remove);
     remove.sort_by_key(|r| r.start);
 
     let mut out = String::with_capacity(svg_str.len());
