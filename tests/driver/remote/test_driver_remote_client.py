@@ -426,7 +426,8 @@ async def test_job_finished_before_run_acknowledgement():
                     # processed the completion event.
                     await events.wait_for(DriverEvent.JobFinished)
                 await protocol.write_frame(
-                    writer, {"id": request["id"], "ok": True, "payload": payload}
+                    writer,
+                    {"id": request["id"], "ok": True, "payload": payload},
                 )
                 if request_type == protocol.SESSION_DETACH:
                     break
