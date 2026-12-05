@@ -70,7 +70,6 @@ pub fn register(discovery_mod: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = discovery_mod.py();
     let module = PyModule::new(py, "daemon")?;
     module.setattr("__doc__", "Queries against a running raydriver daemon.")?;
-    module.add("__all__", vec!["list_cameras"])?;
     module.add_function(wrap_pyfunction!(list_cameras, &module)?)?;
     helpers::attach_submodule(
         discovery_mod,

@@ -583,23 +583,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let importing_mod = PyModule::new(m.py(), "importing")?;
 
     importing_mod.setattr("__doc__", MODULE_DOC)?;
-    importing_mod.add(
-        "__all__",
-        vec![
-            "ImportManifest",
-            "ImportMode",
-            "ImportNotice",
-            "ImportResult",
-            "ImportSpec",
-            "LayerGeometry",
-            "LayerImportMode",
-            "LayerInfo",
-            "LayoutItem",
-            "ParsedDocument",
-            "VectorizedDocument",
-            "import_pdf",
-        ],
-    )?;
     importing_mod.add_class::<PyImportMode>()?;
     importing_mod.add_class::<PyLayerImportMode>()?;
     importing_mod.add_class::<PyImportSpec>()?;

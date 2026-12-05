@@ -231,19 +231,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let sub = PyModule::new(py, "coreldraw")?;
     sub.setattr("__doc__", MODULE_DOC)?;
-    sub.add(
-        "__all__",
-        vec![
-            "CdrDocument",
-            "CdrError",
-            "CdrFormat",
-            "CdrParseError",
-            "CdrUnsupportedFormat",
-            "detect_format",
-            "parse",
-            "write",
-        ],
-    )?;
     sub.add_class::<PyCdrFormat>()?;
     sub.add_class::<PyCdrDocument>()?;
     sub.add("CdrError", py.get_type::<CdrError>())?;

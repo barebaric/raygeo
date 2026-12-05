@@ -591,7 +591,6 @@ pub(crate) fn populate(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.setattr("__doc__", MODULE_DOC)?;
     module.setattr("__name__", "raygeo.driver")?;
     module.setattr("__package__", "raygeo")?;
-    module.add("__all__", vec!["Driver", "DriverInfo", "driver_info"])?;
     module.add_class::<PyDriver>()?;
     module.add_class::<info::DriverInfo>()?;
     module.add_class::<info::SetupField>()?;

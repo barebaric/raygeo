@@ -15,7 +15,6 @@ pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let module = PyModule::new(py, "xtool_m2")?;
     module.setattr("__doc__", MODULE_DOC)?;
-    module.add("__all__", vec!["XtoolM2Driver"])?;
     module.add_class::<driver::PyXtoolM2Driver>()?;
     parent.add_submodule(&module)?;
     Ok(())

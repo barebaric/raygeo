@@ -10,19 +10,6 @@ pub(crate) mod text;
 pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let m = PyModule::new(py, "template")?;
-    m.add(
-        "__all__",
-        vec![
-            "CounterSettings",
-            "evaluate",
-            "evaluate_number",
-            "format_value",
-            "names_in_expression",
-            "placeholder_names",
-            "referenced_names",
-            "resolve_text",
-        ],
-    )?;
     counter::add_to(&m)?;
     placeholders::add_to(&m)?;
     text::add_to(&m)?;

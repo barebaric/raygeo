@@ -19,7 +19,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let marlin_mod = PyModule::new(py, "marlin")?;
 
     marlin_mod.setattr("__doc__", MODULE_DOC)?;
-    marlin_mod.add("__all__", vec!["MarlinSerialDriver", "parser", "probe"])?;
     marlin_mod.add_class::<driver::PyMarlinSerialDriver>()?;
 
     let parser_mod = PyModule::new(py, "parser")?;

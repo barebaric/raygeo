@@ -37,19 +37,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let geo_mod = PyModule::new(py, "geo")?;
 
     geo_mod.setattr("__doc__", MODULE_DOC)?;
-    geo_mod.add(
-        "__all__",
-        vec![
-            "Geometry",
-            "Matrix",
-            "Move",
-            "Line",
-            "Arc",
-            "Bezier",
-            "RepairReport",
-            "types",
-        ],
-    )?;
 
     add_functions(&geo_mod)?;
     add_submodules(&geo_mod)?;

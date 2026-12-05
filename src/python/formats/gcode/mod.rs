@@ -74,7 +74,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let gcode_mod = PyModule::new(m.py(), "gcode")?;
 
     gcode_mod.setattr("__doc__", MODULE_DOC)?;
-    gcode_mod.add("__all__", vec!["GcodeParseResult", "parse_gcode"])?;
     gcode_mod.add_class::<PyGcodeParseResult>()?;
     gcode_mod.add_function(wrap_pyfunction!(py_parse_gcode, &gcode_mod)?)?;
 

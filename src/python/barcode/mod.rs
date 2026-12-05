@@ -33,16 +33,6 @@ pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let module = PyModule::new(py, "barcode")?;
     module.setattr("__doc__", MODULE_DOC)?;
-    module.add(
-        "__all__",
-        vec![
-            "Encoded",
-            "QrErrorCorrection",
-            "Symbology",
-            "encode",
-            "min_quiet_zone",
-        ],
-    )?;
     module.add_class::<PySymbology>()?;
     module.add_class::<PyQrErrorCorrection>()?;
     module.add_class::<PyEncoded>()?;

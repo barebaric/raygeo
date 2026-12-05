@@ -20,7 +20,6 @@ pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let module = PyModule::new(py, "code128")?;
     module.setattr("__doc__", MODULE_DOC)?;
-    module.add("__all__", vec!["encode"])?;
     register_functions!(module, encode_py);
     parent.add_submodule(&module)?;
 

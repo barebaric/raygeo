@@ -18,7 +18,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let octoprint_mod = PyModule::new(py, "octoprint")?;
 
     octoprint_mod.setattr("__doc__", MODULE_DOC)?;
-    octoprint_mod.add("__all__", vec!["OctoPrintDriver", "probe"])?;
     probe::register(&octoprint_mod)?;
     octoprint_mod.add_class::<driver::PyOctoPrintDriver>()?;
 

@@ -82,15 +82,6 @@ fn py_parse_include_directive(line: &str) -> Option<String> {
 pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let mod_ = PyModule::new(parent.py(), "fstring")?;
 
-    mod_.add(
-        "__all__",
-        vec![
-            "parse_include_directive",
-            "render_named",
-            "resolve_path_vars",
-        ],
-    )?;
-
     mod_.add_function(wrap_pyfunction!(py_render_named, &mod_)?)?;
     mod_.add_function(wrap_pyfunction!(py_resolve_path_vars, &mod_)?)?;
     mod_.add_function(wrap_pyfunction!(py_parse_include_directive, &mod_)?)?;

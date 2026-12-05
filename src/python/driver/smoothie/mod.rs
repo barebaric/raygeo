@@ -18,7 +18,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let smoothie_mod = PyModule::new(py, "smoothie")?;
 
     smoothie_mod.setattr("__doc__", MODULE_DOC)?;
-    smoothie_mod.add("__all__", vec!["SmoothieDriver", "probe"])?;
     probe::register(&smoothie_mod)?;
     smoothie_mod.add_class::<driver::PySmoothieDriver>()?;
 

@@ -307,10 +307,6 @@ impl DeviceState {
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.setattr("__doc__", MODULE_DOC)?;
-    m.add(
-        "__all__",
-        vec!["DeviceState", "DeviceStatus", "DeviceError"],
-    )?;
     m.add_class::<DeviceStatus>()?;
     m.add_class::<DeviceError>()?;
     m.add_class::<DeviceState>()?;

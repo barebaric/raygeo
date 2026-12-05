@@ -23,10 +23,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let remote = PyModule::new(py, "remote")?;
     remote.setattr("__doc__", MODULE_DOC)?;
-    remote.add(
-        "__all__",
-        vec!["client", "daemon", "inspect", "mdns", "protocol"],
-    )?;
 
     let protocol = PyModule::new(py, "protocol")?;
     protocol.setattr(

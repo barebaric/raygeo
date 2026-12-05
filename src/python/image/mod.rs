@@ -33,24 +33,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let image_mod = PyModule::new(m.py(), "image")?;
 
     image_mod.setattr("__doc__", MODULE_DOC)?;
-    image_mod.add(
-        "__all__",
-        vec![
-            "composite",
-            "convert",
-            "dither",
-            "grayscale",
-            "pack",
-            "pbr",
-            "preprocess",
-            "ramp",
-            "rasterize_scanlines",
-            "render",
-            "scan",
-            "srgb",
-            "transparency",
-        ],
-    )?;
 
     composite::register(&image_mod)?;
     convert::register(&image_mod)?;

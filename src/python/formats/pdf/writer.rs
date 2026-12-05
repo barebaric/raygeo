@@ -69,7 +69,6 @@ fn py_write_image_page(
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let sub = PyModule::new(m.py(), "writer")?;
     sub.setattr("__doc__", MODULE_DOC)?;
-    sub.add("__all__", vec!["write_image_page"])?;
     sub.add_function(wrap_pyfunction!(py_write_image_page, &sub)?)?;
     m.add_submodule(&sub)?;
     let sys_modules = m.py().import("sys")?.getattr("modules")?;

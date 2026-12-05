@@ -313,17 +313,6 @@ fn py_read_with_inserts(data: &str) -> PyResult<PyReadStructure> {
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let sub = PyModule::new(m.py(), "reader")?;
     sub.setattr("__doc__", MODULE_DOC)?;
-    sub.add(
-        "__all__",
-        vec![
-            "DxfHeader",
-            "Insert",
-            "ReadOutput",
-            "ReadStructure",
-            "read",
-            "read_with_inserts",
-        ],
-    )?;
     sub.add_class::<PyReadOutput>()?;
     sub.add_class::<PyDxfHeader>()?;
     sub.add_class::<PyInsert>()?;

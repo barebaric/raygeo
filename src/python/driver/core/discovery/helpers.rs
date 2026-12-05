@@ -20,9 +20,10 @@ pub(crate) fn submodule<'py>(
     Ok(discovery_mod.getattr(name)?.cast_into::<PyModule>()?)
 }
 
-/// Attaches *module* to *parent* and registers it in ``sys.modules``
-/// under its public dotted name, so ``import`` statements resolve to
-/// the Rust module without a Python package on disk.
+/// Attaches *module* to *parent*, listed in the parent's ``__all__``, and
+/// registers it in ``sys.modules`` under its public dotted name, so
+/// ``import`` statements resolve to the Rust module without a Python
+/// package on disk.
 pub(crate) fn attach_submodule(
     parent: &Bound<'_, PyModule>,
     module: &Bound<'_, PyModule>,
@@ -31,7 +32,7 @@ pub(crate) fn attach_submodule(
     let py = parent.py();
     module.setattr("__name__", public_name)?;
     let short_name = public_name.rsplit('.').next().unwrap_or(public_name);
-    parent.setattr(short_name, module)?;
+    parent.add(short_name, module)?;
     // Import machinery metadata, so tooling (pytest, importlib)
     // treats the Rust module like a regular importable module.
     let package = public_name.rsplit_once('.').map(|(p, _)| p).unwrap_or("");

@@ -32,8 +32,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let pdf_mod = PyModule::new(py, "pdf")?;
 
     pdf_mod.setattr("__doc__", MODULE_DOC)?;
-    pdf_mod
-        .add("__all__", vec!["POINTS_TO_MM", "content", "info", "writer"])?;
     pdf_mod.add("POINTS_TO_MM", crate::formats::pdf::POINTS_TO_MM)?;
 
     info::register(&pdf_mod)?;

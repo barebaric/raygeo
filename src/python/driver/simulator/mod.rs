@@ -92,7 +92,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let module = PyModule::new(py, "simulator")?;
     module.setattr("__doc__", MODULE_DOC)?;
-    module.add("__all__", vec!["NoDeviceDriver"])?;
     module.add_class::<PyNoDeviceDriver>()?;
     crate::python::driver::core::discovery::helpers::attach_submodule(
         m,

@@ -40,7 +40,6 @@ fn py_write(geometry: &Geometry) -> String {
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let sub = PyModule::new(m.py(), "writer")?;
     sub.setattr("__doc__", MODULE_DOC)?;
-    sub.add("__all__", vec!["write"])?;
     sub.add_function(wrap_pyfunction!(py_write, &sub)?)?;
     m.add_submodule(&sub)?;
     let sys_modules = m.py().import("sys")?.getattr("modules")?;

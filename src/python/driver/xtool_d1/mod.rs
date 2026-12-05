@@ -51,8 +51,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let xtool_mod = PyModule::new(py, "xtool_d1")?;
 
     xtool_mod.setattr("__doc__", MODULE_DOC)?;
-    xtool_mod
-        .add("__all__", vec!["XtoolNetworkDriver", "query_machine_type"])?;
     xtool_mod.add_class::<driver::PyXtoolNetworkDriver>()?;
     xtool_mod
         .add_function(wrap_pyfunction!(query_machine_type, &xtool_mod)?)?;

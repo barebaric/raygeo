@@ -22,17 +22,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let core_mod = PyModule::new(py, "core")?;
 
     core_mod.setattr("__doc__", MODULE_DOC)?;
-    core_mod.add(
-        "__all__",
-        vec![
-            "DriverEvent",
-            "bluetooth",
-            "discovery",
-            "list_serial_ports",
-            "types",
-            "transport",
-        ],
-    )?;
     core_mod.add_class::<crate::python::driver::events::DriverEvent>()?;
     core_mod.add_function(wrap_pyfunction!(
         serial::list_serial_ports,
@@ -44,7 +33,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "__doc__",
         "Byte transports to devices: the mock transport for tests.",
     )?;
-    transport_mod.add("__all__", vec!["MockTransport"])?;
     transport_mod.add_class::<mock::MockTransport>()?;
     core_mod.add_submodule(&transport_mod)?;
 
