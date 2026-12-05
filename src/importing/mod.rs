@@ -206,6 +206,10 @@ pub struct LayoutItem {
     /// Group display name.
     pub group_name: Option<String>,
     /// Explicit geometry for the item, or `None` to use the layer's.
+    ///
+    /// An item that stands for one group of a layer carries the group's
+    /// geometry in native coordinates here, so the embedding application
+    /// can render and place it on its own.
     pub geometry: Option<Geometry>,
 }
 

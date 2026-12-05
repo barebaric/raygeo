@@ -10,6 +10,71 @@ optional-content groups are extracted, and text is converted to glyph outlines. 
 stroke widths are ignored. Coordinates are in PDF points, Y-up, in the frame of the page as it is
 displayed: its crop box and rotation are applied, and content outside the page is not returned.
 
+## PageRead
+
+A page read that keeps the placement of its forms.
+
+### `forms`
+
+```python
+forms: list[PdfFormNode]
+```
+
+One entry per form XObject the page paints, in painting order, nested as in the content streams.
+
+### `output`
+
+```python
+output: PdfPage
+```
+
+The same result `read_page_geometry()` returns, with every form merged into the layers.
+
+### `own_layers`
+
+```python
+own_layers: list[tuple[Optional[str], geo.Geometry]]
+```
+
+The geometry the page draws outside every form, as `(layer_name, geometry)` pairs in painting order.
+
+## PdfFormNode
+
+One form XObject a page paints, with the structure it contains.
+
+### `children`
+
+```python
+children: list[PdfFormNode]
+```
+
+The forms the form paints, in painting order.
+
+### `layers`
+
+```python
+layers: list[tuple[Optional[str], geo.Geometry]]
+```
+
+The geometry the form draws itself, as `(layer_name, geometry)` pairs in painting order. What the
+forms it paints draw is reported in `children` instead.
+
+### `name`
+
+```python
+name: str
+```
+
+The name the form is known by in its resource dictionary.
+
+### `transform`
+
+```python
+transform: geo.Matrix
+```
+
+The transform placing the form in page coordinates, composed with the forms that paint it.
+
 ## PdfIssue
 
 Content the reader skipped or approximated.
@@ -105,3 +170,39 @@ or the page does not exist.
 | `page_index` | `int = 0`                     | Zero-based page index. Defaults to the first page.                                                 |
 | _Returns_    | `formats.pdf.content.PdfPage` | Page size, one geometry per optional-content layer, and notes about skipped or incomplete content. |
 | _Complexity_ |                               | O(n) where n = size of the page's content streams                                                  |
+
+### `read_page_geometry_with_forms()`
+
+```python
+read_page_geometry_with_forms(
+    data: bytes,
+    page_index: int = 0,
+) -> formats.pdf.content.PageRead
+```
+
+Extract a PDF page's geometry, keeping the placement of its forms.
+
+The returned `output` is the same result `read_page_geometry()` returns, with every form XObject
+merged into the layers. `forms` holds one entry per form the page paints, nested as in the content
+streams, each with the geometry the form draws itself and the forms it paints. `own_layers` holds
+the geometry the page draws outside every form, so the two together cover the page without overlap.
+
+A form that is painted recursively or nested too deeply yields an entry without layers and children;
+the reason is in the page's `issues`.
+
+**Raises:** `ValueError` — When the document needs a password, is damaged,
+
+```
+or the page does not exist.
+```
+
+| Parameter    | Type                           | Description                                                             |
+| ------------ | ------------------------------ | ----------------------------------------------------------------------- |
+| `data`       | `bytes`                        | The PDF file's bytes.                                                   |
+| `page_index` | `int = 0`                      | Zero-based page index. Defaults to the first page.                      |
+| _Returns_    | `formats.pdf.content.PageRead` | The flattened page, the nested forms and the content outside the forms. |
+| _Complexity_ |                                | O(n) where n = size of the page's content streams                       |
+
+![Nested forms, each kept where the page places it](images/formats-pdf-content-form-tree.png)
+
+*Nested forms, each kept where the page places it*

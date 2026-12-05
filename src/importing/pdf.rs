@@ -9,7 +9,7 @@ use crate::geo::types::Rect;
 use super::layout;
 use super::{
     ImportManifest, ImportMode, ImportNotice, ImportResult, ImportSpec,
-    LayerGeometry, LayerImportMode, LayerInfo, ParsedDocument,
+    LayerGeometry, LayerImportMode, LayerInfo, LayoutItem, ParsedDocument,
     VectorizedDocument,
 };
 
@@ -70,8 +70,8 @@ pub(crate) fn import(data: &[u8], spec: &ImportSpec) -> ImportResult {
         )]);
     }
 
-    let page = match pdf::content::read_page_geometry(data, 0) {
-        Ok(page) => page,
+    let read = match pdf::content::read_page_geometry_with_forms(data, 0) {
+        Ok(read) => read,
         Err(error) => {
             return stopped(vec![ImportNotice::new(
                 code_of(&error),
@@ -79,6 +79,7 @@ pub(crate) fn import(data: &[u8], spec: &ImportSpec) -> ImportResult {
             )]);
         }
     };
+    let page = &read.output;
 
     let mut warnings: Vec<ImportNotice> =
         page.issues.iter().map(notice_of).collect();
@@ -142,7 +143,7 @@ pub(crate) fn import(data: &[u8], spec: &ImportSpec) -> ImportResult {
         page.layers.clone()
     };
     let vectorized = vectorize(&page_layers, spec);
-    let layout_items = layout::calculate_layout(&parsed, spec);
+    let layout_items = layout_for(&read, &parsed, spec);
 
     if vectorized
         .geometries_by_layer
@@ -171,6 +172,96 @@ fn code_of(error: &RaygeoError) -> &'static str {
         RaygeoError::PdfEncrypted => "encrypted",
         _ => "import_failed",
     }
+}
+
+/// The layout of a page, one item per form and layer.
+///
+/// A page without forms is laid out as it always was: one item per
+/// layer. When it paints forms, each form contributes one item per layer
+/// its content reaches, and each layer's item for the content outside
+/// the forms covers the rest, so the items together cover the page
+/// without overlap. A form that paints other forms is placed as one
+/// unit, with the content of those forms.
+fn layout_for(
+    read: &pdf::content::PageRead,
+    parsed: &ParsedDocument,
+    spec: &ImportSpec,
+) -> Vec<LayoutItem> {
+    if read.forms.is_empty() {
+        return layout::calculate_layout(parsed, spec);
+    }
+    let active = spec.active_layer_ids.as_ref();
+    let flatten = spec.layer_import_mode == LayerImportMode::Flatten;
+    let page_rect = parsed.document_bounds;
+    let selected: Vec<&LayerGeometry> = parsed
+        .layers
+        .iter()
+        .filter(|layer| active.is_none_or(|ids| ids.contains(&layer.layer_id)))
+        .collect();
+    if flatten {
+        return layout::calculate_layout(parsed, spec);
+    }
+
+    let mut items = Vec::new();
+    for layer in &selected {
+        let key = layer_key(&layer.layer_id);
+        let own = layer_geometry(read, key);
+        if !own.is_empty() {
+            items.push(layout::calculate_layout_item(
+                parsed.document_bounds,
+                parsed,
+                Some(layer.layer_id.clone()),
+                Some(layer.name.clone()),
+                layer.color.clone(),
+                None,
+                None,
+                Some(own),
+            ));
+        }
+        for (index, form) in read.forms.iter().enumerate() {
+            let geometry = pdf::content::content_on_layer(form, key, page_rect);
+            if geometry.is_empty() {
+                continue;
+            }
+            items.push(layout::calculate_layout_item(
+                parsed.document_bounds,
+                parsed,
+                Some(layer.layer_id.clone()),
+                Some(layer.name.clone()),
+                layer.color.clone(),
+                Some(format!("pdf-form-{index}")),
+                Some(form.name.clone()),
+                Some(geometry),
+            ));
+        }
+    }
+    items
+}
+
+/// The optional-content layer a layer id stands for, if any.
+///
+/// A page's content outside every optional-content group is reported
+/// under the default layer's id, so it is looked up with no layer name.
+fn layer_key(layer_id: &str) -> Option<&str> {
+    if layer_id == DEFAULT_LAYER {
+        None
+    } else {
+        Some(layer_id)
+    }
+}
+
+/// The geometry a page draws outside its forms, on one layer.
+fn layer_geometry(
+    read: &pdf::content::PageRead,
+    layer: Option<&str>,
+) -> Geometry {
+    let mut geometry = Geometry::new();
+    for (name, part) in &read.own_layers {
+        if name.as_deref() == layer {
+            geometry.extend(part);
+        }
+    }
+    geometry
 }
 
 fn notice_of(issue: &PdfIssue) -> ImportNotice {

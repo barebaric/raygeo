@@ -2,11 +2,16 @@ import io
 from pathlib import Path
 
 import cairo
+import formbuild_helper
 import pytest
 
-from raygeo.formats.pdf.content import read_page_geometry
+from raygeo.formats.pdf.content import (
+    read_page_geometry,
+    read_page_geometry_with_forms,
+)
 from raygeo.formats.pdf.info import is_pdf, read_info, read_layers
 from raygeo.formats.pdf.writer import write_image_page
+from raygeo.geo import Geometry
 
 ASSETS = Path(__file__).parent / "assets"
 
@@ -628,3 +633,138 @@ def test_glyph_name_lookup_resolves_adobe_glyph_list():
     assert not geometry.is_empty()
     x0, _y0, x1, _y1 = geometry.rect()
     assert x1 - x0 > 12
+
+
+class TestFormTree:
+    """``read_page_geometry_with_forms`` keeps where forms are placed."""
+
+    def test_flat_result_matches_read_page_geometry(self):
+        data = (ASSETS / "form.pdf").read_bytes()
+
+        read = read_page_geometry_with_forms(data)
+        flat = read_page_geometry(data)
+
+        assert [(name, geo.rect()) for name, geo in read.output.layers] == [
+            (name, geo.rect()) for name, geo in flat.layers
+        ]
+        assert read.output.width_pt == flat.width_pt
+        assert read.output.height_pt == flat.height_pt
+
+    def test_page_without_forms_has_none(self):
+        def draw(context):
+            context.move_to(10, 10)
+            context.line_to(90, 90)
+            context.stroke()
+
+        read = read_page_geometry_with_forms(_pdf(draw))
+
+        assert read.forms == []
+        assert [geo.rect() for _, geo in read.own_layers] == [
+            geo.rect() for _, geo in read.output.layers
+        ]
+
+    def test_nested_forms_keep_their_nesting(self):
+        data = (ASSETS / "form.pdf").read_bytes()
+
+        outer = read_page_geometry_with_forms(data).forms[0]
+
+        assert outer.name == "fzFrm0"
+        assert outer.layers == []
+        assert [child.name for child in outer.children] == ["fullpage"]
+        assert outer.children[0].children == []
+
+    def test_form_transform_is_composed_with_its_parent(self):
+        data = (ASSETS / "form.pdf").read_bytes()
+
+        child = read_page_geometry_with_forms(data).forms[0].children[0]
+
+        assert child.transform.get_translation() == pytest.approx((20.0, 20.0))
+
+    def test_form_holds_its_own_geometry_in_page_coordinates(self):
+        data = (ASSETS / "form.pdf").read_bytes()
+
+        child = read_page_geometry_with_forms(data).forms[0].children[0]
+
+        assert [name for name, _ in child.layers] == [None]
+        assert child.layers[0][1].rect() == pytest.approx((30, 30, 110, 110))
+
+    def test_own_layers_hold_only_the_content_outside_forms(self):
+        data = formbuild_helper.pdf(
+            {
+                **formbuild_helper.page(
+                    resources=b"<< /XObject << /Fm0 5 0 R >> >>",
+                    contents=b"0 0 m 10 10 l S /Fm0 Do",
+                ),
+                5: formbuild_helper.form(
+                    b"50 50 m 60 60 l S", matrix=b"[1 0 0 1 20 20]"
+                ),
+            }
+        )
+
+        read = read_page_geometry_with_forms(data)
+
+        assert [geo.rect() for _, geo in read.own_layers] == [
+            (0.0, 0.0, 10.0, 10.0)
+        ]
+        assert read.forms[0].layers[0][1].rect() == pytest.approx(
+            (70.0, 70.0, 80.0, 80.0)
+        )
+
+    def test_content_outside_forms_and_forms_are_reported_together(self):
+        data = formbuild_helper.pdf(
+            {
+                **formbuild_helper.page(
+                    resources=b"<< /XObject << /Fm0 5 0 R >> >>",
+                    contents=b"0 0 m 10 10 l S /Fm0 Do",
+                ),
+                5: formbuild_helper.form(b"50 50 m 60 60 l S"),
+            }
+        )
+
+        read = read_page_geometry_with_forms(data)
+
+        total = [(None, read.own_layers[0][1])]
+        total += read.forms[0].layers
+        flat = dict(read.output.layers)[None]
+        merged = Geometry()
+        for _, geometry in total:
+            merged.extend(geometry)
+        assert merged.rect() == pytest.approx(flat.rect())
+
+    def test_recursive_form_is_reported_without_content(self):
+        data = formbuild_helper.pdf(
+            {
+                **formbuild_helper.page(
+                    resources=b"<< /XObject << /Fm0 5 0 R >> >>",
+                    contents=b"/Fm0 Do",
+                ),
+                5: formbuild_helper.form(
+                    b"/Fm0 Do", resources=b"<< /XObject << /Fm0 5 0 R >> >>"
+                ),
+            }
+        )
+
+        read = read_page_geometry_with_forms(data)
+
+        assert [node.name for node in read.forms] == ["Fm0"]
+        assert read.forms[0].layers == []
+        [inner] = read.forms[0].children
+        assert inner.layers == []
+        assert "form_recursion" in [i.code for i in read.output.issues]
+
+    def test_form_in_a_layer_keeps_its_layer(self):
+        data = formbuild_helper.pdf(
+            {
+                **formbuild_helper.page(
+                    resources=b"<< /XObject << /Fm0 5 0 R >> >>",
+                    contents=b"/Fm0 Do",
+                ),
+                5: formbuild_helper.form(b"50 50 m 60 60 l S", oc=b"9 0 R"),
+                9: b"<< /Type /OCG /Name (Layer A) >>",
+            }
+        )
+
+        read = read_page_geometry_with_forms(data)
+
+        assert [name for name, _ in read.forms[0].layers] == ["Layer A"]
+        assert [name for name, _ in read.output.layers] == ["Layer A"]
