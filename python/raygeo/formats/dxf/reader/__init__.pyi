@@ -15,9 +15,12 @@ import typing
 __all__ = [
     "DxfHeader",
     "Insert",
+    "InsertNode",
+    "InsertTree",
     "ReadOutput",
     "ReadStructure",
     "read",
+    "read_with_insert_tree",
     "read_with_inserts",
 ]
 
@@ -68,6 +71,65 @@ class Insert:
         r"""
         The block's geometry per layer, as ``(layer_name, geometry)``
         pairs in document order, already in world space.
+        """
+
+@typing.final
+class InsertNode:
+    r"""
+    One `INSERT` with the structure of the block it places kept intact.
+    """
+    @property
+    def block_name(self) -> builtins.str:
+        r"""
+        The name of the inserted block.
+        """
+    @property
+    def layer(self) -> builtins.str:
+        r"""
+        The layer the `INSERT` is on, after layer-0 inheritance.
+        """
+    @property
+    def transform(self) -> builtins.list[builtins.list[builtins.float]]:
+        r"""
+        The transform placing the insertion as a row-major 4x4 list of
+        lists, composed with the insertions above it. The block's base
+        point is not subtracted.
+        """
+    @property
+    def layers(self) -> builtins.list[tuple[builtins.str, geo.Geometry]]:
+        r"""
+        The entities the block draws itself per layer, as
+        ``(layer_name, geometry)`` pairs in document order, already in
+        world space. What the insertions inside the block draw is reported
+        in ``children`` instead.
+        """
+    @property
+    def children(self) -> builtins.list[InsertNode]:
+        r"""
+        The insertions the block contains, in block order.
+        """
+
+@typing.final
+class InsertTree:
+    r"""
+    A read that keeps the nesting of block insertions.
+    """
+    @property
+    def output(self) -> ReadOutput:
+        r"""
+        The same flattened result ``read()`` returns.
+        """
+    @property
+    def inserts(self) -> builtins.list[InsertNode]:
+        r"""
+        One entry per ``INSERT`` in the ENTITIES section, in document
+        order, each keeping the insertions its block contains.
+        """
+    @property
+    def standalone_layers(self) -> builtins.list[tuple[builtins.str, geo.Geometry]]:
+        r"""
+        Geometry of entities that are not part of any ``INSERT``, as
+        ``(layer_name, geometry)`` pairs in document order.
         """
 
 @typing.final
@@ -161,6 +223,29 @@ def read(data: str) -> raygeo.formats.dxf.reader.ReadOutput:
     :param data: The DXF file contents as text.
     :returns: Per-layer geometry in native units, Y up, with the
         drawing bounds, the unit conversion factor and any issues.
+    :raises ValueError: When the input is not a group-code stream.
+    :complexity: O(n) where n = size of the document
+    """
+
+def read_with_insert_tree(data: str) -> raygeo.formats.dxf.reader.InsertTree:
+    r"""
+    Read a DXF document, keeping the nesting of block insertions.
+    
+    The returned tree's ``output`` is the same flattened result
+    ``read()`` returns. ``inserts`` holds one entry per ``INSERT`` in
+    the drawing, and each entry keeps the entities its block draws
+    itself (``layers``) apart from the insertions the block contains
+    (``children``), so nothing is reported twice.
+    ``standalone_layers`` holds the content that is not part of any
+    block.
+    
+    A block that is referenced but not defined, inserted circularly or
+    nested too deeply yields an entry without layers and children; the
+    reason is in the output's ``issues``.
+    
+    :param data: The DXF file contents as text.
+    :returns: The flattened result, the nested insertions and the
+        content outside blocks.
     :raises ValueError: When the input is not a group-code stream.
     :complexity: O(n) where n = size of the document
     """

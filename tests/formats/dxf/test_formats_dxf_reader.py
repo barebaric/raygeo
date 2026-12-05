@@ -19,7 +19,11 @@ from conftest import (
     types,
 )
 
-from raygeo.formats.dxf.reader import read, read_with_inserts
+from raygeo.formats.dxf.reader import (
+    read,
+    read_with_insert_tree,
+    read_with_inserts,
+)
 
 
 class TestRealFiles:
@@ -734,6 +738,244 @@ class TestInsertStructure:
 
         assert structure.inserts == []
         assert [name for name, _ in structure.standalone_layers] == ["0"]
+
+
+class TestInsertTree:
+    """``read_with_insert_tree`` keeps nested insertions apart."""
+
+    def test_flat_result_matches_read(self):
+        text = block_document(
+            [("PART", (0, 0), [line(0, 0, 10, 0)])],
+            [line(0, 5, 5, 5), insert("PART", 100, 0, layer="CUT")],
+        )
+
+        tree = read_with_insert_tree(text)
+        flat = read(text)
+
+        assert [(name, ends(geo)) for name, geo in tree.output.layers] == [
+            (name, ends(geo)) for name, geo in flat.layers
+        ]
+        assert tree.output.bounds == flat.bounds
+
+    def test_layers_hold_only_the_blocks_own_entities(self):
+        text = block_document(
+            [
+                ("INNER", (0, 0), [line(0, 0, 10, 0)]),
+                (
+                    "OUTER",
+                    (0, 0),
+                    [line(0, 5, 10, 5), insert("INNER", 0, 10)],
+                ),
+            ],
+            [insert("OUTER", 100, 0, layer="CUT")],
+        )
+
+        outer = read_with_insert_tree(text).inserts[0]
+
+        assert outer.block_name == "OUTER"
+        assert [name for name, _ in outer.layers] == ["CUT"]
+        assert ends(outer.layers[0][1]) == [
+            (100.0, 5.0, 0.0),
+            (110.0, 5.0, 0.0),
+        ]
+        assert [child.block_name for child in outer.children] == ["INNER"]
+        assert ends(outer.children[0].layers[0][1]) == [
+            (100.0, 10.0, 0.0),
+            (110.0, 10.0, 0.0),
+        ]
+        assert outer.children[0].children == []
+
+    def test_one_entry_per_insertion(self):
+        text = block_document(
+            [
+                ("INNER", (0, 0), [line(0, 0, 10, 0)]),
+                ("OUTER", (0, 0), [insert("INNER", 0, 10)]),
+            ],
+            [
+                insert("OUTER", 100, 0, layer="CUT"),
+                insert("OUTER", 200, 0, layer="CUT"),
+            ],
+        )
+
+        tree = read_with_insert_tree(text)
+
+        assert [node.block_name for node in tree.inserts] == [
+            "OUTER",
+            "OUTER",
+        ]
+        assert all(node.layers == [] for node in tree.inserts)
+        assert all(
+            [child.block_name for child in node.children] == ["INNER"]
+            for node in tree.inserts
+        )
+        assert ends(tree.inserts[0].children[0].layers[0][1]) == [
+            (100.0, 10.0, 0.0),
+            (110.0, 10.0, 0.0),
+        ]
+        assert ends(tree.inserts[1].children[0].layers[0][1]) == [
+            (200.0, 10.0, 0.0),
+            (210.0, 10.0, 0.0),
+        ]
+
+    def test_child_transform_composes_with_the_parent(self):
+        text = block_document(
+            [
+                ("INNER", (0, 0), [line(0, 0, 10, 0)]),
+                ("OUTER", (0, 0), [insert("INNER", 0, 5, rotation=90)]),
+            ],
+            [
+                insert(
+                    "OUTER",
+                    100,
+                    50,
+                    layer="CUT",
+                    x_scale=2,
+                    y_scale=2,
+                )
+            ],
+        )
+
+        inner = read_with_insert_tree(text).inserts[0].children[0]
+
+        expected = [
+            [0.0, -2.0, 0.0, 100.0],
+            [2.0, 0.0, 0.0, 60.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+        for row, expected_row in zip(inner.transform, expected):
+            assert row == pytest.approx(expected_row)
+        assert ends(inner.layers[0][1]) == [
+            (100.0, 60.0, 0.0),
+            (100.0, 80.0, 0.0),
+        ]
+
+    def test_child_layer_inherits_the_insert_layer(self):
+        text = block_document(
+            [
+                (
+                    "INNER",
+                    (0, 0),
+                    [line(0, 0, 10, 0), line(0, 1, 10, 1, layer="DETAIL")],
+                ),
+                ("OUTER", (0, 0), [insert("INNER", 0, 10)]),
+            ],
+            [insert("OUTER", 100, 0, layer="CUT")],
+        )
+
+        inner = read_with_insert_tree(text).inserts[0].children[0]
+
+        assert inner.layer == "CUT"
+        assert [name for name, _ in inner.layers] == ["CUT", "DETAIL"]
+        assert ends(inner.layers[0][1]) == [
+            (100.0, 10.0, 0.0),
+            (110.0, 10.0, 0.0),
+        ]
+        assert ends(inner.layers[1][1]) == [
+            (100.0, 11.0, 0.0),
+            (110.0, 11.0, 0.0),
+        ]
+
+    def test_tree_holds_the_content_of_the_flat_structure(self):
+        text = block_document(
+            [
+                ("SCREW", (0, 0), [line(0, 0, 2, 0)]),
+                (
+                    "PLATE",
+                    (0, 0),
+                    [
+                        line(0, 0, 20, 0, layer="CUT"),
+                        insert("SCREW", 5, 5),
+                        insert("SCREW", 15, 5),
+                        line(0, 1, 20, 1, layer="ENGRAVE"),
+                    ],
+                ),
+            ],
+            [
+                line(0, 30, 30, 30, layer="FRAME"),
+                insert("PLATE", 100, 0, layer="CUT"),
+                insert("SCREW", 0, 100, layer="CUT"),
+            ],
+        )
+
+        tree = read_with_insert_tree(text)
+        structure = read_with_inserts(text)
+
+        def ends_of(layers):
+            return sorted(end for _, geo in layers for end in ends(geo))
+
+        def folded(node):
+            folded_ends = ends_of(node.layers)
+            for child in node.children:
+                folded_ends = folded_ends + folded(child)
+            return sorted(folded_ends)
+
+        assert [folded(node) for node in tree.inserts] == [
+            ends_of(entry.layers) for entry in structure.inserts
+        ]
+        assert ends_of(tree.standalone_layers) == ends_of(
+            structure.standalone_layers
+        )
+
+    def test_unexpandable_insertion_is_an_empty_node(self):
+        text = block_document(
+            [
+                (
+                    "OUTER",
+                    (0, 0),
+                    [insert("MISSING", 0, 0), insert("OUTER", 0, 5)],
+                )
+            ],
+            [insert("OUTER", 100, 0, layer="CUT")],
+        )
+
+        tree = read_with_insert_tree(text)
+        outer = tree.inserts[0]
+
+        assert [child.block_name for child in outer.children] == [
+            "MISSING",
+            "OUTER",
+        ]
+        assert all(
+            child.layers == [] and child.children == []
+            for child in outer.children
+        )
+        assert outer.layers == []
+        assert any("MISSING" in issue for issue in tree.output.issues)
+        assert any("circularly" in issue for issue in tree.output.issues)
+
+    def test_missing_top_level_block_is_still_reported(self):
+        tree = read_with_insert_tree(
+            document([("INSERT", "0", [(2, "NOPE"), (10, 0), (20, 0)])])
+        )
+
+        assert [node.block_name for node in tree.inserts] == ["NOPE"]
+        assert tree.inserts[0].layers == []
+        assert tree.inserts[0].children == []
+        assert any("NOPE" in issue for issue in tree.output.issues)
+
+    def test_drawing_without_inserts_has_no_entries(self):
+        tree = read_with_insert_tree(document([line(0, 0, 10, 0)]))
+
+        assert tree.inserts == []
+        assert [name for name, _ in tree.standalone_layers] == ["0"]
+
+    def test_standalone_layers_hold_only_content_outside_blocks(self):
+        text = block_document(
+            [("PART", (0, 0), [line(0, 0, 10, 0)])],
+            [
+                line(0, 5, 5, 5, layer="CUT"),
+                insert("PART", 100, 0, layer="CUT"),
+            ],
+        )
+
+        tree = read_with_insert_tree(text)
+
+        assert [name for name, _ in tree.standalone_layers] == ["CUT"]
+        assert ends(tree.standalone_layers[0][1]) == [
+            (0.0, 5.0, 0.0),
+            (5.0, 5.0, 0.0),
+        ]
 
 
 class TestUnitsAndZ:

@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from raygeo.formats.svg import (
+    GroupKey,
     filter_svg_by_color,
     geometry_to_svg_path,
     parse_svg_path_data,
@@ -10,6 +11,7 @@ from raygeo.formats.svg import (
     svg_string_to_geometries_by_layer,
     svg_string_to_geometry,
     svg_string_to_geometry_by_color,
+    svg_string_to_group_tree,
 )
 from raygeo.formats.svg.color import ColorAttr
 from raygeo.formats.svg.length import parse_svg_length, svg_length_to_mm
@@ -1176,6 +1178,275 @@ class TestSvgStringToGeometriesByLayer:
         layers = svg_string_to_geometries_by_layer(svg)
         assert len(layers) == 1
         assert len(layers[0][1]) >= 3
+
+
+# ---------------------------------------------------------------------------
+# svg_string_to_group_tree
+# ---------------------------------------------------------------------------
+
+
+class TestSvgStringToGroupTree:
+    """``svg_string_to_group_tree`` keeps the groups of the document."""
+
+    @staticmethod
+    def _svg(body):
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" '
+            'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">'
+            f"{body}</svg>"
+        )
+
+    @classmethod
+    def _tree(cls, body, **kwargs):
+        return svg_string_to_group_tree(cls._svg(body), **kwargs)
+
+    def test_shapes_outside_every_group(self):
+        standalone, groups = self._tree('<path d="M 0 0 L 10 10"/>')
+
+        assert [key for key, _ in standalone] == [""]
+        assert standalone[0][1].rect() == (0.0, 0.0, 10.0, 10.0)
+        assert groups == []
+
+    def test_empty_document(self):
+        assert self._tree("") == ([], [])
+
+    def test_nested_groups_keep_their_nesting(self):
+        _, groups = self._tree(
+            '<g id="outer"><g id="middle"><g id="inner">'
+            '<rect x="0" y="0" width="5" height="5"/>'
+            "</g></g></g>"
+        )
+
+        outer = groups[0]
+        middle = outer.children[0]
+        inner = middle.children[0]
+
+        assert [group.id for group in groups] == ["outer"]
+        assert [group.id for group in outer.children] == ["middle"]
+        assert [group.id for group in middle.children] == ["inner"]
+        assert inner.children == []
+        assert outer.buckets == []
+        assert middle.buckets == []
+        assert inner.buckets[0][1].rect() == (0.0, 0.0, 5.0, 5.0)
+
+    def test_group_holds_only_the_shapes_directly_inside(self):
+        _, groups = self._tree(
+            '<g id="outer">'
+            '<rect x="0" y="0" width="5" height="5"/>'
+            '<g id="inner">'
+            '<rect x="20" y="20" width="5" height="5"/>'
+            "</g>"
+            "</g>"
+        )
+
+        outer, inner = groups[0], groups[0].children[0]
+
+        assert outer.buckets[0][1].rect() == (0.0, 0.0, 5.0, 5.0)
+        assert inner.buckets[0][1].rect() == (20.0, 20.0, 25.0, 25.0)
+
+    def test_transforms_compose_through_nesting(self):
+        _, groups = self._tree(
+            '<g id="outer" transform="translate(10, 20)">'
+            '<g id="inner" transform="translate(1, 2)">'
+            '<rect x="0" y="0" width="5" height="5"/>'
+            "</g>"
+            "</g>"
+        )
+
+        inner = groups[0].children[0]
+
+        assert inner.buckets[0][1].rect() == (11.0, 22.0, 16.0, 27.0)
+
+    def test_layer_key_reaches_every_depth(self):
+        standalone, groups = self._tree(
+            '<path d="M 0 0 L 1 1"/>'
+            '<g id="layer-cut">'
+            '<rect x="0" y="0" width="5" height="5"/>'
+            '<g id="part">'
+            '<rect x="10" y="0" width="5" height="5"/>'
+            '<g><rect x="20" y="0" width="5" height="5"/></g>'
+            "</g>"
+            "</g>"
+            '<g id="layer-engrave">'
+            '<rect x="30" y="0" width="5" height="5"/>'
+            "</g>"
+        )
+
+        assert [key for key, _ in standalone] == [""]
+        cut, engrave = groups
+        assert [key for key, _ in cut.buckets] == ["layer-cut"]
+        part = cut.children[0]
+        assert [key for key, _ in part.buckets] == ["layer-cut"]
+        assert [key for key, _ in part.children[0].buckets] == ["layer-cut"]
+        assert [key for key, _ in engrave.buckets] == ["layer-engrave"]
+
+    def test_inkscape_layers_hold_their_groups(self):
+        _, groups = self._tree(
+            '<g id="layer-cut" inkscape:groupmode="layer">'
+            '<g id="part1"><rect x="0" y="0" width="5" height="5"/></g>'
+            '<g id="part2"><rect x="10" y="0" width="5" height="5"/></g>'
+            "</g>"
+            '<g id="layer-engrave" inkscape:groupmode="layer">'
+            '<g id="part1"><rect x="0" y="10" width="5" height="5"/></g>'
+            "</g>"
+        )
+
+        assert [group.id for group in groups] == [
+            "layer-cut",
+            "layer-engrave",
+        ]
+        assert [group.id for group in groups[0].children] == [
+            "part1",
+            "part2",
+        ]
+        assert [group.id for group in groups[1].children] == ["part1"]
+
+    def test_group_without_id_is_kept(self):
+        _, groups = self._tree(
+            '<g id="layer"><g><rect x="0" y="0" width="5" height="5"/></g></g>'
+        )
+
+        anonymous = groups[0].children[0]
+
+        assert anonymous.id == ""
+        assert anonymous.label == ""
+        assert [key for key, _ in anonymous.buckets] == ["layer"]
+
+    def test_group_without_id_is_no_layer(self):
+        standalone, groups = self._tree(
+            '<g><rect x="0" y="0" width="5" height="5"/></g>'
+        )
+
+        assert standalone == []
+        assert [group.id for group in groups] == [""]
+        assert [key for key, _ in groups[0].buckets] == [""]
+
+    def test_label_prefers_inkscape_label(self):
+        _, groups = self._tree(
+            '<g id="g123" inkscape:label="Cut layer">'
+            '<rect x="0" y="0" width="5" height="5"/>'
+            "</g>"
+        )
+
+        assert groups[0].id == "g123"
+        assert groups[0].label == "Cut layer"
+
+    def test_label_attribute_is_used(self):
+        _, groups = self._tree(
+            '<g id="g123" label="Cut layer">'
+            '<rect x="0" y="0" width="5" height="5"/>'
+            "</g>"
+        )
+
+        assert groups[0].label == "Cut layer"
+
+    def test_label_falls_back_to_id(self):
+        _, groups = self._tree(
+            '<g id="g123" inkscape:label="  ">'
+            '<rect x="0" y="0" width="5" height="5"/>'
+            "</g>"
+        )
+
+        assert groups[0].label == "g123"
+
+    def test_group_without_content_is_left_out(self):
+        _, groups = self._tree(
+            '<g id="outer"><g id="empty"/></g>'
+            '<g id="kept"><rect x="0" y="0" width="5" height="5"/></g>'
+        )
+
+        assert [group.id for group in groups] == ["kept"]
+
+    def test_hidden_group_is_left_out(self):
+        _, groups = self._tree(
+            '<g id="visible"><rect x="0" y="0" width="5" height="5"/></g>'
+            '<g id="hidden" display="none">'
+            '<rect x="10" y="0" width="5" height="5"/>'
+            "</g>"
+        )
+
+        assert [group.id for group in groups] == ["visible"]
+        assert groups[0].buckets[0][1].rect() == (0.0, 0.0, 5.0, 5.0)
+
+    def test_use_joins_the_group_holding_it(self):
+        _, groups = self._tree(
+            "<defs>"
+            '<g id="symbol"><rect x="0" y="0" width="5" height="5"/></g>'
+            "</defs>"
+            '<g id="holder"><use href="#symbol" x="10" y="20"/></g>'
+        )
+
+        holder = groups[0]
+
+        assert [group.id for group in groups] == ["holder"]
+        assert [key for key, _ in holder.buckets] == ["holder"]
+        assert holder.buckets[0][1].rect() == (10.0, 20.0, 15.0, 25.0)
+        assert holder.children == []
+
+    def test_container_that_is_no_group_is_transparent(self):
+        _, groups = self._tree(
+            '<g id="outer"><a><rect x="0" y="0" width="5" height="5"/></a></g>'
+        )
+
+        outer = groups[0]
+
+        assert outer.children == []
+        assert outer.buckets[0][1].rect() == (0.0, 0.0, 5.0, 5.0)
+
+    def test_scale_applied_like_the_flat_reader(self):
+        body = '<g id="scaled"><rect x="0" y="0" width="5" height="5"/></g>'
+
+        _, groups = self._tree(body, scale_x=2.0, scale_y=5.0)
+        flat = svg_string_to_geometries(self._svg(body), 2.0, 5.0)
+
+        assert flat[0].rect() != (0.0, 0.0, 5.0, 5.0)
+        assert groups[0].buckets[0][1].rect() == flat[0].rect()
+
+    def test_color_key_buckets_by_color(self):
+        standalone, groups = self._tree(
+            '<path d="M 0 0 L 1 1" fill="red"/>'
+            '<g id="layer">'
+            '<g id="part">'
+            '<rect x="10" y="0" width="5" height="5" fill="#00ff00"/>'
+            '<rect x="20" y="0" width="5" height="5" fill="#ff0000"/>'
+            "</g>"
+            "</g>",
+            key=GroupKey.COLOR,
+        )
+
+        part = groups[0].children[0]
+
+        assert [key for key, _ in standalone] == ["#ff0000"]
+        assert groups[0].buckets == []
+        assert [key for key, _ in part.buckets] == ["#00ff00", "#ff0000"]
+        assert part.buckets[0][1].rect() == (10.0, 0.0, 15.0, 5.0)
+        assert part.buckets[1][1].rect() == (20.0, 0.0, 25.0, 5.0)
+
+    def test_color_key_any_puts_a_two_color_shape_in_two_buckets(self):
+        _, groups = self._tree(
+            '<g id="part">'
+            '<rect x="0" y="0" width="5" height="5" fill="#ff0000" '
+            'stroke="#0000ff"/>'
+            "</g>",
+            key=GroupKey.COLOR,
+            color_attr=ColorAttr.ANY,
+        )
+
+        part = groups[0]
+
+        assert [key for key, _ in part.buckets] == ["#0000ff", "#ff0000"]
+        assert [geo.rect() for _, geo in part.buckets] == [
+            (0.0, 0.0, 5.0, 5.0),
+            (0.0, 0.0, 5.0, 5.0),
+        ]
+
+    def test_invalid_xml_raises(self):
+        with pytest.raises(ValueError, match="failed to parse SVG"):
+            svg_string_to_group_tree("not xml")
+
+    def test_group_key_repr(self):
+        assert repr(GroupKey.TOP_LEVEL_GROUP) == "GroupKey.TOP_LEVEL_GROUP"
+        assert repr(GroupKey.COLOR) == "GroupKey.COLOR"
 
 
 # ---------------------------------------------------------------------------

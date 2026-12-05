@@ -5,8 +5,9 @@ use pyo3_stub_gen::derive::{
 };
 
 use crate::formats::dxf::reader::{
-    read as read_core, read_with_inserts as read_with_inserts_core, DxfHeader,
-    InsertOutput, StructuredOutput,
+    read as read_core, read_with_insert_tree as read_with_insert_tree_core,
+    read_with_inserts as read_with_inserts_core, DxfHeader, InsertNode,
+    InsertOutput, InsertTreeOutput, StructuredOutput,
 };
 use crate::geo::read_output::ReadOutput;
 use crate::python::geo::geometry::Geometry;
@@ -151,6 +152,97 @@ impl PyReadStructure {
                 .map(PyInsert::from_core)
                 .collect(),
             standalone_layers: structure
+                .standalone_layers
+                .into_iter()
+                .map(|(name, geo)| (name, Geometry { inner: geo }))
+                .collect(),
+        }
+    }
+}
+
+/// One `INSERT` with the structure of the block it places kept intact.
+#[gen_stub_pyclass(module = "raygeo.formats.dxf.reader")]
+#[pyclass(
+    name = "InsertNode",
+    skip_from_py_object,
+    module = "raygeo.formats.dxf.reader"
+)]
+#[derive(Clone)]
+pub struct PyInsertNode {
+    /// The name of the inserted block.
+    #[pyo3(get)]
+    pub block_name: String,
+    /// The layer the `INSERT` is on, after layer-0 inheritance.
+    #[pyo3(get)]
+    pub layer: String,
+    /// The transform placing the insertion as a row-major 4x4 list of
+    /// lists, composed with the insertions above it. The block's base
+    /// point is not subtracted.
+    #[pyo3(get)]
+    pub transform: Vec<Vec<f64>>,
+    /// The entities the block draws itself per layer, as
+    /// ``(layer_name, geometry)`` pairs in document order, already in
+    /// world space. What the insertions inside the block draw is reported
+    /// in ``children`` instead.
+    #[pyo3(get)]
+    pub layers: Vec<(String, Geometry)>,
+    /// The insertions the block contains, in block order.
+    #[pyo3(get)]
+    pub children: Vec<PyInsertNode>,
+}
+
+impl PyInsertNode {
+    fn from_core(node: InsertNode) -> Self {
+        PyInsertNode {
+            block_name: node.block_name,
+            layer: node.layer,
+            transform: matrix_to_list(node.transform),
+            layers: node
+                .layers
+                .into_iter()
+                .map(|(name, geo)| (name, Geometry { inner: geo }))
+                .collect(),
+            children: node
+                .children
+                .into_iter()
+                .map(PyInsertNode::from_core)
+                .collect(),
+        }
+    }
+}
+
+/// A read that keeps the nesting of block insertions.
+#[gen_stub_pyclass(module = "raygeo.formats.dxf.reader")]
+#[pyclass(
+    name = "InsertTree",
+    skip_from_py_object,
+    module = "raygeo.formats.dxf.reader"
+)]
+#[derive(Clone)]
+pub struct PyInsertTree {
+    /// The same flattened result ``read()`` returns.
+    #[pyo3(get)]
+    pub output: PyReadOutput,
+    /// One entry per ``INSERT`` in the ENTITIES section, in document
+    /// order, each keeping the insertions its block contains.
+    #[pyo3(get)]
+    pub inserts: Vec<PyInsertNode>,
+    /// Geometry of entities that are not part of any ``INSERT``, as
+    /// ``(layer_name, geometry)`` pairs in document order.
+    #[pyo3(get)]
+    pub standalone_layers: Vec<(String, Geometry)>,
+}
+
+impl PyInsertTree {
+    fn from_core(tree: InsertTreeOutput) -> Self {
+        PyInsertTree {
+            output: PyReadOutput::from_core(tree.output),
+            inserts: tree
+                .inserts
+                .into_iter()
+                .map(PyInsertNode::from_core)
+                .collect(),
+            standalone_layers: tree
                 .standalone_layers
                 .into_iter()
                 .map(|(name, geo)| (name, Geometry { inner: geo }))
@@ -310,6 +402,40 @@ fn py_read_with_inserts(data: &str) -> PyResult<PyReadStructure> {
     Ok(PyReadStructure::from_core(structure))
 }
 
+#[gen_stub_pyfunction(
+    python = r#"
+    import raygeo
+
+    def read_with_insert_tree(data: str) -> raygeo.formats.dxf.reader.InsertTree:
+        """Read a DXF document, keeping the nesting of block insertions.
+
+        The returned tree's ``output`` is the same flattened result
+        ``read()`` returns. ``inserts`` holds one entry per ``INSERT`` in
+        the drawing, and each entry keeps the entities its block draws
+        itself (``layers``) apart from the insertions the block contains
+        (``children``), so nothing is reported twice.
+        ``standalone_layers`` holds the content that is not part of any
+        block.
+
+        A block that is referenced but not defined, inserted circularly or
+        nested too deeply yields an entry without layers and children; the
+        reason is in the output's ``issues``.
+
+        :param data: The DXF file contents as text.
+        :returns: The flattened result, the nested insertions and the
+            content outside blocks.
+        :raises ValueError: When the input is not a group-code stream.
+        :complexity: O(n) where n = size of the document
+        """
+"#,
+    module = "raygeo.formats.dxf.reader"
+)]
+#[pyfunction(name = "read_with_insert_tree")]
+fn py_read_with_insert_tree(data: &str) -> PyResult<PyInsertTree> {
+    let tree = read_with_insert_tree_core(data)?;
+    Ok(PyInsertTree::from_core(tree))
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let sub = PyModule::new(m.py(), "reader")?;
     sub.setattr("__doc__", MODULE_DOC)?;
@@ -317,8 +443,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     sub.add_class::<PyDxfHeader>()?;
     sub.add_class::<PyInsert>()?;
     sub.add_class::<PyReadStructure>()?;
+    sub.add_class::<PyInsertNode>()?;
+    sub.add_class::<PyInsertTree>()?;
     sub.add_function(wrap_pyfunction!(py_read, &sub)?)?;
     sub.add_function(wrap_pyfunction!(py_read_with_inserts, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(py_read_with_insert_tree, &sub)?)?;
     m.add_submodule(&sub)?;
     let sys_modules = m.py().import("sys")?.getattr("modules")?;
     sys_modules.set_item("raygeo.formats.dxf.reader", &sub)?;

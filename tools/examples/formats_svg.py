@@ -5,7 +5,7 @@ import math
 import matplotlib.pyplot as plt
 from matplotlib.colors import to_hex
 
-from raygeo.formats.svg import parse_svg_path_data
+from raygeo.formats.svg import parse_svg_path_data, svg_string_to_group_tree
 from tools.plot import auto_limits, plot_geometry
 
 
@@ -53,11 +53,59 @@ def generate_parsing():
     return fig
 
 
+LAYER_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" '
+    'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">'
+    '<g id="cut" inkscape:label="Cut">'
+    '<g id="frame" inkscape:label="Frame">'
+    '<rect x="5" y="5" width="90" height="90"/>'
+    "</g>"
+    '<g id="hole" inkscape:label="Hole">'
+    '<circle cx="50" cy="50" r="14"/>'
+    "</g>"
+    "</g>"
+    '<g id="engrave" inkscape:label="Engrave">'
+    '<g id="title" inkscape:label="Title">'
+    '<path d="M 25 80 L 40 65 L 50 80 L 60 65 L 75 80"/>'
+    "</g>"
+    "</g>"
+    "</svg>"
+)
+
+
+def generate_group_tree():
+    """Read an SVG whose layers hold groups."""
+    _, groups = svg_string_to_group_tree(LAYER_SVG)
+
+    fig, ax = plt.subplots(figsize=(7, 7.6))
+    layer_colors = ["tomato", "steelblue"]
+    for group, color in zip(groups, layer_colors):
+        for child in group.children:
+            for _, geometry in child.buckets:
+                plot_geometry(ax, geometry, color=color, linewidth=2.5)
+            name = f"{group.label} / {child.label}"
+            ax.plot([], [], color=color, linewidth=2.5, label=name)
+
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 100)
+    ax.set_aspect("equal")
+    ax.grid(True, alpha=0.3)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.06), ncol=3)
+    ax.set_title("Two layers, each holding its own groups")
+    fig.tight_layout()
+    return fig
+
+
 __docs_target__ = ["raygeo.formats.svg.md"]
 __images__ = [
     {
         "heading": None,
         "caption": "SVG path data parsed into geometries",
         "function": generate_parsing,
+    },
+    {
+        "heading": "svg_string_to_group_tree",
+        "caption": "Layers that hold groups: each keeps the shapes inside it",
+        "function": generate_group_tree,
     },
 ]
