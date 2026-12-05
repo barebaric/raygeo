@@ -673,7 +673,11 @@ impl RemoteSession {
                 "error": {"code": "internal", "message": message},
             }));
         }
-        self.finish_job(Err(message.to_string().into()));
+        // Disconnecting fails the local wait, but does not finish the
+        // daemon's job. Reattaching refreshes the cached running state.
+        if let Some(sender) = self.job_done.lock().unwrap().take() {
+            let _ = sender.send(Err(message.to_string().into()));
+        }
         self.emit(WireEvent::ConnectionStatus {
             status: "SLEEPING".to_string(),
             message: Some(message.to_string()),
