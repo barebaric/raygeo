@@ -3,20 +3,26 @@
 r"""
 SVG parsing and geometry extraction.
 
-Extracts Geometry objects from SVG documents — either as a flat list
-or grouped by layer or by color — and provides parsers for path data
-and transforms, length handling, metadata extraction and path export.
+Extracts Geometry objects from SVG documents — as a flat list, grouped
+by layer or by color, or as a tree of the document's groups — and
+provides parsers for path data and transforms, length handling, metadata
+extraction and path export.
 """
 
+import builtins
+import enum
 import numpy
 import numpy.typing
 import raygeo
 from raygeo import geo
+import typing
 from . import color
 from . import length
 from . import metadata
 from . import transform
 __all__ = [
+    "GroupKey",
+    "SvgGroup",
     "color",
     "filter_svg_by_color",
     "geometry_to_svg_path",
@@ -29,8 +35,55 @@ __all__ = [
     "svg_string_to_geometry",
     "svg_string_to_geometry_by_color",
     "svg_string_to_geometry_by_layer",
+    "svg_string_to_group_tree",
     "transform",
 ]
+
+@typing.final
+class SvgGroup:
+    r"""
+    One ``<g>`` element of an SVG document.
+    """
+    @property
+    def id(self) -> builtins.str:
+        r"""
+        The ``id`` attribute, or an empty string for a group without one.
+        """
+    @property
+    def label(self) -> builtins.str:
+        r"""
+        The group's Inkscape label, else its ``id``.
+        """
+    @property
+    def buckets(self) -> builtins.list[tuple[builtins.str, geo.Geometry]]:
+        r"""
+        The shapes directly inside the group, outside every child group,
+        as ``(layer_key, geometry)`` pairs in key order. A key appears
+        only when it has geometry.
+        """
+    @property
+    def children(self) -> builtins.list[SvgGroup]:
+        r"""
+        The groups directly inside it, in document order.
+        """
+
+@typing.final
+class GroupKey(enum.Enum):
+    r"""
+    How the layer key of a shape is chosen in a group tree.
+    
+    The key is the bucket a shape's geometry is collected under, so that a
+    caller can turn each key into a layer.
+    """
+    TOP_LEVEL_GROUP = ...
+    r"""
+    The ``id`` of the top-level ``<g>`` the shape sits in, when it has
+    one; an empty key for a shape outside every one.
+    """
+    COLOR = ...
+    r"""
+    The shape's color, chosen with the ``color_attr`` argument.
+    """
 
 def filter_svg_by_color(svg_str: str, color_key: str, color_attr: raygeo.formats.svg.color.ColorAttr = raygeo.formats.svg.color.ColorAttr.ANY) -> str:
     r"""
@@ -164,6 +217,32 @@ def svg_string_to_geometry_by_layer(svg_str: str, scale_x: float = 1, scale_y: f
     :param scale_x: X-axis scale factor for coordinate transform.
     :param scale_y: Y-axis scale factor for coordinate transform.
     :returns: List of (layer_id, merged_geometry) tuples.
+    :complexity: O(n) where n = size of SVG document
+    """
+
+def svg_string_to_group_tree(svg_str: str, scale_x: float = 1, scale_y: float = 1, key: raygeo.formats.svg.GroupKey = raygeo.formats.svg.GroupKey.TOP_LEVEL_GROUP, color_attr: raygeo.formats.svg.color.ColorAttr = raygeo.formats.svg.color.ColorAttr.FILL) -> tuple[list[tuple[str, raygeo.geo.Geometry]], list[raygeo.formats.svg.SvgGroup]]:
+    r"""
+    Parse an SVG string, keeping the group structure of the document.
+    
+    Every ``<g>`` becomes one SvgGroup holding the shapes that sit
+    directly inside it, outside every child group. Returns the shapes
+    outside every ``<g>`` and the groups directly inside the root.
+    
+    Each shape is collected under a layer key, chosen with ``key``:
+    the ``id`` of the top-level group it sits in (an empty key outside
+    every one), or its color. A key appears only when it has geometry.
+    
+    A group without shapes and without groups of its own is left out.
+    The shapes a ``<use>`` element references belong to the group
+    holding the ``<use>``.
+    
+    :param svg_str: SVG document as a string.
+    :param scale_x: X-axis scale factor for coordinate transform.
+    :param scale_y: Y-axis scale factor for coordinate transform.
+    :param key: Chooses the layer key of each shape.
+    :param color_attr: The color to bucket by when ``key`` is
+        ``GroupKey.COLOR``.
+    :returns: The shapes outside every group and the root's groups.
     :complexity: O(n) where n = size of SVG document
     """
 

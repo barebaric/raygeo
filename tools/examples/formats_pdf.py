@@ -93,6 +93,7 @@ def generate_system_text():
 
 
 __docs_target__ = ["raygeo.formats.pdf.md"]
+
 __images__ = [
     {
         "heading": None,

@@ -1,5 +1,7 @@
 use pyo3::prelude::*;
-use pyo3_stub_gen::derive::gen_stub_pyfunction;
+use pyo3_stub_gen::derive::{
+    gen_stub_pyclass, gen_stub_pyclass_enum, gen_stub_pyfunction,
+};
 
 use crate::formats::svg::color::ColorAttr;
 use crate::formats::svg::transform::parse_svg_transform;
@@ -8,6 +10,7 @@ use crate::formats::svg::{
     svg_string_to_geometries, svg_string_to_geometries_by_color,
     svg_string_to_geometries_by_layer, svg_string_to_geometry,
     svg_string_to_geometry_by_color, svg_string_to_geometry_by_layer,
+    svg_string_to_group_tree, GroupKey, SvgGroup,
 };
 use crate::geo::matrix::Matrix;
 use crate::python::formats::svg::color::PyColorAttr;
@@ -23,9 +26,10 @@ pyo3_stub_gen::module_doc!("raygeo.formats.svg", "{}", MODULE_DOC);
 pub(crate) const MODULE_DOC: &str = "\
 SVG parsing and geometry extraction.
 
-Extracts Geometry objects from SVG documents — either as a flat list
-or grouped by layer or by color — and provides parsers for path data
-and transforms, length handling, metadata extraction and path export.
+Extracts Geometry objects from SVG documents — as a flat list, grouped
+by layer or by color, or as a tree of the document's groups — and
+provides parsers for path data and transforms, length handling, metadata
+extraction and path export.
 ";
 
 #[gen_stub_pyfunction(
@@ -410,10 +414,164 @@ fn py_filter_svg_by_color(
     )?)
 }
 
+/// How the layer key of a shape is chosen in a group tree.
+///
+/// The key is the bucket a shape's geometry is collected under, so that a
+/// caller can turn each key into a layer.
+#[gen_stub_pyclass_enum]
+#[pyclass(module = "raygeo.formats.svg", name = "GroupKey", from_py_object)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PyGroupKey {
+    /// The ``id`` of the top-level ``<g>`` the shape sits in, when it has
+    /// one; an empty key for a shape outside every one.
+    #[pyo3(name = "TOP_LEVEL_GROUP")]
+    TopLevelGroup,
+    /// The shape's color, chosen with the ``color_attr`` argument.
+    #[pyo3(name = "COLOR")]
+    Color,
+}
+
+impl From<PyGroupKey> for GroupKey {
+    fn from(key: PyGroupKey) -> Self {
+        match key {
+            PyGroupKey::TopLevelGroup => GroupKey::TopLevelGroup,
+            PyGroupKey::Color => GroupKey::Color,
+        }
+    }
+}
+
+#[pymethods]
+impl PyGroupKey {
+    fn __repr__(&self) -> String {
+        match self {
+            PyGroupKey::TopLevelGroup => "GroupKey.TOP_LEVEL_GROUP".to_string(),
+            PyGroupKey::Color => "GroupKey.COLOR".to_string(),
+        }
+    }
+}
+
+/// One ``<g>`` element of an SVG document.
+#[gen_stub_pyclass(module = "raygeo.formats.svg")]
+#[pyclass(
+    name = "SvgGroup",
+    skip_from_py_object,
+    module = "raygeo.formats.svg"
+)]
+#[derive(Clone)]
+pub struct PySvgGroup {
+    /// The ``id`` attribute, or an empty string for a group without one.
+    #[pyo3(get)]
+    pub id: String,
+    /// The group's Inkscape label, else its ``id``.
+    #[pyo3(get)]
+    pub label: String,
+    /// The shapes directly inside the group, outside every child group,
+    /// as ``(layer_key, geometry)`` pairs in key order. A key appears
+    /// only when it has geometry.
+    #[pyo3(get)]
+    pub buckets: Vec<(String, Geometry)>,
+    /// The groups directly inside it, in document order.
+    #[pyo3(get)]
+    pub children: Vec<PySvgGroup>,
+}
+
+impl PySvgGroup {
+    fn from_core(group: SvgGroup) -> Self {
+        PySvgGroup {
+            id: group.id,
+            label: group.label,
+            buckets: group
+                .buckets
+                .into_iter()
+                .map(|(key, geo)| (key, Geometry { inner: geo }))
+                .collect(),
+            children: group
+                .children
+                .into_iter()
+                .map(PySvgGroup::from_core)
+                .collect(),
+        }
+    }
+}
+
+/// The shapes outside every ``<g>`` and the groups directly inside the
+/// document root, in document order.
+type PyGroupTree = (Vec<(String, Geometry)>, Vec<PySvgGroup>);
+
+#[gen_stub_pyfunction(
+    python = r#"
+    import raygeo
+
+    def svg_string_to_group_tree(
+        svg_str: str,
+        scale_x: float = 1.0,
+        scale_y: float = 1.0,
+        key: raygeo.formats.svg.GroupKey = raygeo.formats.svg.GroupKey.TOP_LEVEL_GROUP,
+        color_attr: raygeo.formats.svg.color.ColorAttr = raygeo.formats.svg.color.ColorAttr.FILL,
+    ) -> tuple[list[tuple[str, raygeo.geo.Geometry]], list[raygeo.formats.svg.SvgGroup]]:
+        """Parse an SVG string, keeping the group structure of the document.
+
+        Every ``<g>`` becomes one SvgGroup holding the shapes that sit
+        directly inside it, outside every child group. Returns the shapes
+        outside every ``<g>`` and the groups directly inside the root.
+
+        Each shape is collected under a layer key, chosen with ``key``:
+        the ``id`` of the top-level group it sits in (an empty key outside
+        every one), or its color. A key appears only when it has geometry.
+
+        A group without shapes and without groups of its own is left out.
+        The shapes a ``<use>`` element references belong to the group
+        holding the ``<use>``.
+
+        :param svg_str: SVG document as a string.
+        :param scale_x: X-axis scale factor for coordinate transform.
+        :param scale_y: Y-axis scale factor for coordinate transform.
+        :param key: Chooses the layer key of each shape.
+        :param color_attr: The color to bucket by when ``key`` is
+            ``GroupKey.COLOR``.
+        :returns: The shapes outside every group and the root's groups.
+        :complexity: O(n) where n = size of SVG document
+        """
+"#,
+    module = "raygeo.formats.svg"
+)]
+#[pyfunction(name = "svg_string_to_group_tree")]
+#[pyo3(signature = (
+    svg_str,
+    scale_x=1.0,
+    scale_y=1.0,
+    key=PyGroupKey::TopLevelGroup,
+    color_attr=PyColorAttr::Fill
+))]
+fn py_svg_string_to_group_tree(
+    svg_str: &str,
+    scale_x: f64,
+    scale_y: f64,
+    key: PyGroupKey,
+    color_attr: PyColorAttr,
+) -> PyResult<PyGroupTree> {
+    let (root, groups) = svg_string_to_group_tree(
+        svg_str,
+        scale_x,
+        scale_y,
+        GroupKey::from(key),
+        ColorAttr::from(color_attr),
+    )?;
+    Ok((
+        root.into_iter()
+            .map(|(k, g)| (k, Geometry { inner: g }))
+            .collect(),
+        groups.into_iter().map(PySvgGroup::from_core).collect(),
+    ))
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let svg_mod = PyModule::new(m.py(), "svg")?;
 
     svg_mod.setattr("__doc__", MODULE_DOC)?;
+
+    svg_mod.add_class::<PyGroupKey>()?;
+    svg_mod.add_class::<PySvgGroup>()?;
 
     svg_mod.add_function(wrap_pyfunction!(
         py_svg_string_to_geometries,
@@ -443,6 +601,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     svg_mod
         .add_function(wrap_pyfunction!(py_filter_svg_by_color, &svg_mod)?)?;
+    svg_mod.add_function(wrap_pyfunction!(
+        py_svg_string_to_group_tree,
+        &svg_mod
+    )?)?;
 
     length::register(&svg_mod)?;
     metadata::register(&svg_mod)?;

@@ -44,6 +44,69 @@ pub fn read_page_geometry(
     data: &[u8],
     page_index: usize,
 ) -> RaygeoResult<PdfPage> {
+    read_page(data, page_index, PageStructure::None).map(|read| read.output)
+}
+
+/// How much of a page's form placement a read reports alongside the
+/// geometry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PageStructure {
+    /// None at all: every form is merged into the layers.
+    None,
+    /// One entry per form XObject the page paints, nested as in the
+    /// content streams, each with the geometry the form draws itself.
+    Forms,
+}
+
+/// What a read resolved a page to.
+pub struct PageRead {
+    /// The same result [`read_page_geometry`] returns, with every form
+    /// merged into the layers.
+    pub output: PdfPage,
+    /// One entry per form XObject the page paints, in painting order,
+    /// nested as in the content streams. Empty when the caller did not
+    /// ask for the structure.
+    pub forms: Vec<PdfFormNode>,
+    /// The geometry the page draws outside every form, by layer, in
+    /// painting order. What the forms draw is reported in `forms`
+    /// instead, so the two together cover the page without overlap.
+    pub own_layers: Vec<(Option<String>, Geometry)>,
+}
+
+/// One form XObject a page paints, with the structure it contains.
+#[derive(Clone, Debug)]
+pub struct PdfFormNode {
+    /// The name the form is known by in its resource dictionary.
+    pub name: String,
+    /// The transform placing the form in page coordinates, composed
+    /// with the forms that paint it.
+    pub transform: Matrix,
+    /// The geometry the form draws itself, by optional-content layer,
+    /// in painting order. What the forms it paints draw is reported in
+    /// `children` instead, so nothing is reported twice.
+    ///
+    /// A form that is painted recursively, nested too deeply or cannot
+    /// be decoded has no layers and no children. The entry is still
+    /// reported, with the reason in the page's issues.
+    pub layers: Vec<(Option<String>, Geometry)>,
+    /// The forms the form paints, in painting order.
+    pub children: Vec<PdfFormNode>,
+}
+
+/// Reads the painted path geometry of one page, keeping the placement
+/// of the forms it paints.
+pub fn read_page_geometry_with_forms(
+    data: &[u8],
+    page_index: usize,
+) -> RaygeoResult<PageRead> {
+    read_page(data, page_index, PageStructure::Forms)
+}
+
+fn read_page(
+    data: &[u8],
+    page_index: usize,
+    structure: PageStructure,
+) -> RaygeoResult<PageRead> {
     let document = load(data)?;
     check_encrypted(&document)?;
 
@@ -62,7 +125,10 @@ pub fn read_page_geometry(
         ..GState::default()
     };
 
-    let mut sink = PageSink::default();
+    let mut sink = PageSink {
+        keeps_structure: structure == PageStructure::Forms,
+        ..PageSink::default()
+    };
     if page_box.defaulted {
         sink.issue(PdfIssue::new(PdfIssueCode::PageBoxDefaulted));
     }
@@ -72,22 +138,75 @@ pub fn read_page_geometry(
         char_procs: HashMap::new(),
         forms: Vec::new(),
         type3_depth: 0,
+        structure,
     };
     interpreter.run(&content, resources, &state, &mut Vec::new(), &mut sink);
 
+    sink.finish();
+
     let (width, height) = page_box.size();
     let page_rect = Rect::new(0.0, 0.0, width, height);
-    let layers = sink
-        .layers
+    let clip = |(name, geometry): (Option<String>, Geometry)| {
+        (name, clip_to_rect(&geometry, page_rect))
+    };
+    let layers = sink.layers.into_iter().map(clip).collect();
+    let forms = sink
+        .forms
         .into_iter()
-        .map(|(name, geometry)| (name, clip_to_rect(&geometry, page_rect)))
+        .map(|node| clip_node(node, &clip))
         .collect();
-    Ok(PdfPage {
-        width_pt: width,
-        height_pt: height,
-        layers,
-        issues: sink.issues,
+    let own_layers = sink.own_layers.into_iter().map(clip).collect();
+    Ok(PageRead {
+        output: PdfPage {
+            width_pt: width,
+            height_pt: height,
+            layers,
+            issues: sink.issues,
+        },
+        forms,
+        own_layers,
     })
+}
+
+/// The same node, with every geometry clipped to the page.
+fn clip_node(
+    node: PdfFormNode,
+    clip: &impl Fn((Option<String>, Geometry)) -> (Option<String>, Geometry),
+) -> PdfFormNode {
+    PdfFormNode {
+        name: node.name,
+        transform: node.transform,
+        layers: node.layers.into_iter().map(clip).collect(),
+        children: node
+            .children
+            .into_iter()
+            .map(|child| clip_node(child, clip))
+            .collect(),
+    }
+}
+
+/// What `node` paints on `layer`, its own drawing and every form it
+/// paints, clipped to the page. `layer` is `None` for the content
+/// outside any optional-content group.
+///
+/// A form is placed as a unit, so a caller that turns each top-level
+/// form into one unit takes this for every top-level form: the results
+/// cover the page without overlap.
+pub fn content_on_layer(
+    node: &PdfFormNode,
+    layer: Option<&str>,
+    page_rect: Rect,
+) -> Geometry {
+    let mut own = Geometry::new();
+    for (name, geometry) in &node.layers {
+        if name.as_deref() == layer {
+            own.extend(geometry);
+        }
+    }
+    for child in &node.children {
+        own.extend(&content_on_layer(child, layer, page_rect));
+    }
+    clip_to_rect(&own, page_rect)
 }
 
 /// The geometry one PDF page paints.
@@ -244,22 +363,46 @@ impl Default for GState {
 /// The geometry collected for a page, and what was left out of it.
 #[derive(Default)]
 struct PageSink {
+    /// Every geometry of the page, forms included, by layer.
     layers: Vec<(Option<String>, Geometry)>,
+    /// The geometry the page draws outside every form, by layer.
+    own_layers: Vec<(Option<String>, Geometry)>,
     issues: Vec<PdfIssue>,
-    /// Commands collected so far.
-    commands: usize,
+    /// One entry per form the page paints, nested, when the read keeps
+    /// the form structure.
+    forms: Vec<PdfFormNode>,
+    /// The forms whose geometry is being collected, outermost first.
+    /// Each holds its own per-layer geometry until the form it belongs
+    /// to is done.
+    nodes: Vec<PdfFormNode>,
+    /// Commands collected so far, per frame: the page itself first, then
+    /// one entry per form whose content is being read.
+    commands: Vec<usize>,
+    /// Whether to file the forms into `forms` and `own_layers`.
+    keeps_structure: bool,
 }
 
 impl PageSink {
+    /// The geometry of `layer` in the frame being read.
+    ///
+    /// Inside a form that is the form's own entry. Outside a form it is
+    /// the page's own entry, which [`PageSink::finish`] adds to the
+    /// page's layers once everything has been read.
     fn geometry(&mut self, layer: &Option<String>) -> &mut Geometry {
-        if let Some(index) =
-            self.layers.iter().position(|(name, _)| name == layer)
-        {
-            return &mut self.layers[index].1;
+        match self.nodes.last_mut() {
+            Some(frame) => geometry_in(&mut frame.layers, layer),
+            None => geometry_in(&mut self.own_layers, layer),
         }
-        self.layers.push((layer.clone(), Geometry::new()));
-        let index = self.layers.len() - 1;
-        &mut self.layers[index].1
+    }
+
+    /// Completes the page: the content outside every form joins the
+    /// page's layers, so they hold the whole page. `own_layers` keeps
+    /// its share, for callers that report the two apart.
+    fn finish(&mut self) {
+        let own = self.own_layers.clone();
+        for (layer, geometry) in own {
+            geometry_in(&mut self.layers, &layer).extend(&geometry);
+        }
     }
 
     fn issue(&mut self, issue: PdfIssue) {
@@ -268,14 +411,79 @@ impl PageSink {
         }
     }
 
+    /// The commands collected for the page so far, across every form
+    /// whose content is being read.
+    fn commands(&self) -> usize {
+        self.commands.iter().sum()
+    }
+
+    /// Adds to the commands collected in the frame being read.
+    fn add_commands(&mut self, count: usize) {
+        if let Some(total) = self.commands.last_mut() {
+            *total += count;
+        }
+    }
+
     /// How many more commands the page may receive.
     fn budget(&self) -> usize {
-        MAX_COMMANDS.saturating_sub(self.commands)
+        MAX_COMMANDS.saturating_sub(self.commands())
+    }
+
+    /// Starts collecting into a new form, nested in the current frame.
+    fn begin_form(&mut self, node: PdfFormNode) {
+        self.nodes.push(node);
+        self.commands.push(0);
+    }
+
+    /// Finishes the form being collected: its content joins the page's
+    /// layers, and the node is filed under its parent when the read
+    /// keeps the form structure.
+    fn end_form(&mut self) {
+        let count = self.commands.pop().unwrap_or_default();
+        let node = self.nodes.pop().expect("a form was being collected");
+        for (layer, geometry) in &node.layers {
+            geometry_in(&mut self.layers, layer).extend(geometry);
+        }
+        if self.keeps_structure {
+            match self.nodes.last_mut() {
+                Some(parent) => parent.children.push(node),
+                None => self.forms.push(node),
+            }
+        }
+        if let Some(parent_total) = self.commands.last_mut() {
+            *parent_total += count;
+        }
+    }
+
+    /// Files a form that could not be expanded, so that it is still
+    /// reported.
+    fn push_bare_form(&mut self, node: PdfFormNode) {
+        if !self.keeps_structure {
+            return;
+        }
+        match self.nodes.last_mut() {
+            Some(parent) => parent.children.push(node),
+            None => self.forms.push(node),
+        }
     }
 
     fn cut_off(&mut self, detail: &str) {
         self.issue(PdfIssue::with_detail(PdfIssueCode::PageTooComplex, detail));
     }
+}
+
+/// The geometry of `layer` in a layer list, added at the end when the
+/// layer is new.
+fn geometry_in<'a>(
+    layers: &'a mut Vec<(Option<String>, Geometry)>,
+    layer: &Option<String>,
+) -> &'a mut Geometry {
+    if let Some(index) = layers.iter().position(|(name, _)| name == layer) {
+        return &mut layers[index].1;
+    }
+    layers.push((layer.clone(), Geometry::new()));
+    let index = layers.len() - 1;
+    &mut layers[index].1
 }
 
 /// A path under construction, in page coordinates.
@@ -385,6 +593,8 @@ struct Interpreter<'a> {
     forms: Vec<ObjectId>,
     /// Current nesting depth of Type 3 glyph procedures.
     type3_depth: usize,
+    /// How much of the form structure to report.
+    structure: PageStructure,
 }
 
 impl Interpreter<'_> {
@@ -426,7 +636,7 @@ impl Interpreter<'_> {
         let mut text: Option<TextObject> = None;
 
         for operation in operations {
-            if sink.commands >= MAX_COMMANDS {
+            if sink.commands() >= MAX_COMMANDS {
                 sink.cut_off("too many path commands");
                 return;
             }
@@ -704,7 +914,7 @@ impl Interpreter<'_> {
         let geometry = sink.geometry(&get_effective_layer(layers));
         let count =
             show_text(text, &state.text, &state.ctm, bytes, geometry, budget);
-        sink.commands += count.commands;
+        sink.add_commands(count.commands);
         if count.missing_glyphs {
             sink.issue(PdfIssue::with_detail(
                 PdfIssueCode::GlyphMissing,
@@ -747,7 +957,7 @@ impl Interpreter<'_> {
 
         self.type3_depth += 1;
         for &byte in bytes {
-            if sink.commands >= MAX_COMMANDS {
+            if sink.commands() >= MAX_COMMANDS {
                 sink.cut_off("too many path commands");
                 break;
             }
@@ -847,10 +1057,12 @@ impl Interpreter<'_> {
             return;
         }
         let pattern = stroke.then(|| get_stroke_dash(state)).flatten();
-        let mut remaining = sink.budget();
-        let geometry = sink.geometry(&get_effective_layer(layers));
+        let budget = sink.budget();
+        let layer = get_effective_layer(layers);
+        let geometry = sink.geometry(&layer);
         let mut emitted = 0;
         let mut truncated = false;
+        let mut remaining = budget;
         for subpath in path.take() {
             let (count, cut) = match &pattern {
                 Some(pattern) => {
@@ -862,7 +1074,7 @@ impl Interpreter<'_> {
             emitted += count;
             truncated |= cut;
         }
-        sink.commands += emitted;
+        sink.add_commands(emitted);
         if pattern.as_ref().is_some_and(|pattern| pattern.dotted) {
             sink.issue(PdfIssue::new(PdfIssueCode::DottedLines));
         }
@@ -872,6 +1084,10 @@ impl Interpreter<'_> {
     }
 
     /// Expands a form XObject at the position of the current graphics state.
+    ///
+    /// When the read keeps the form structure, the form is collected
+    /// into a node of its own, so its geometry does not reach the
+    /// layers of the page. Otherwise it is merged into them.
     fn paint_xobject(
         &mut self,
         name: &[u8],
@@ -905,21 +1121,34 @@ impl Interpreter<'_> {
         {
             return;
         }
+        let name = String::from_utf8_lossy(name).into_owned();
+        let keeps_structure = self.structure == PageStructure::Forms;
+        let node = PdfFormNode {
+            name: name.clone(),
+            transform: state.ctm * parse_form_matrix(document, &stream.dict),
+            layers: Vec::new(),
+            children: Vec::new(),
+        };
         if let Some(id) = id {
             if self.forms.contains(&id) {
                 sink.issue(PdfIssue::with_detail(
                     PdfIssueCode::FormRecursion,
-                    String::from_utf8_lossy(name),
+                    name.clone(),
                 ));
+                if keeps_structure {
+                    sink.push_bare_form(node);
+                }
                 return;
             }
             if self.forms.len() >= MAX_FORM_DEPTH {
                 sink.cut_off("form XObjects nested too deeply");
+                if keeps_structure {
+                    sink.push_bare_form(node);
+                }
                 return;
             }
             self.forms.push(id);
         }
-        let name = String::from_utf8_lossy(name).into_owned();
         let Ok(content) =
             stream.decompressed_content_with_limit(MAX_CONTENT_BYTES)
         else {
@@ -930,10 +1159,13 @@ impl Interpreter<'_> {
             if id.is_some() {
                 self.forms.pop();
             }
+            if keeps_structure {
+                sink.push_bare_form(node);
+            }
             return;
         };
         let form_state = GState {
-            ctm: state.ctm * parse_form_matrix(document, &stream.dict),
+            ctm: node.transform,
             dash: state.dash.clone(),
             dash_phase: state.dash_phase,
             text: state.text.clone(),
@@ -948,7 +1180,9 @@ impl Interpreter<'_> {
         });
         layers.push(layer);
 
+        sink.begin_form(node);
         self.run(&content, form_resources, &form_state, layers, sink);
+        sink.end_form();
 
         layers.pop();
         if id.is_some() {

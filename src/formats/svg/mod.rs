@@ -20,6 +20,7 @@ use crate::formats::svg::color::ColorAttr;
 use crate::formats::svg::path::PathBuildContext;
 use crate::formats::svg::traverse::{
     collect_color_remove_ranges, traverse, traverse_by_color,
+    traverse_group_tree,
 };
 use crate::geo::geometry::Geometry;
 use crate::geo::matrix::Matrix;
@@ -346,6 +347,71 @@ pub fn svg_string_to_geometry_by_color(
             (key, combined)
         })
         .collect())
+}
+
+// ── Group structure extraction ─────────────────────────────────────
+
+/// How the layer key of a shape is chosen in a group tree.
+///
+/// The key is the bucket a shape's geometry is collected under, so that a
+/// caller can turn each key into a layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupKey {
+    /// The `id` of the enclosing top-level `<g>`, or an empty key for a
+    /// shape outside every one. This is the grouping
+    /// [`svg_string_to_geometry_by_layer`] reports.
+    TopLevelGroup,
+    /// The shape's resolved color. A shape whose fill differs from its
+    /// stroke lands in two buckets, as in
+    /// [`svg_string_to_geometry_by_color`].
+    Color,
+}
+
+/// One `<g>` element of an SVG document.
+#[derive(Clone, Debug)]
+pub struct SvgGroup {
+    /// The `id` attribute, or an empty string when the group has none.
+    pub id: String,
+    /// The Inkscape label, else the `id`.
+    pub label: String,
+    /// The shapes directly inside the group, outside every child group,
+    /// grouped by layer key and sorted by key. A key appears only when
+    /// it has geometry.
+    pub buckets: Vec<(String, Geometry)>,
+    /// The groups directly inside it, in document order.
+    pub children: Vec<SvgGroup>,
+}
+
+/// The shapes outside every `<g>`, and the groups directly inside the
+/// document root, in document order.
+pub type GroupTreeOutput = (Vec<(String, Geometry)>, Vec<SvgGroup>);
+
+/// Extracts the group structure of an SVG document.
+///
+/// Every `<g>` element is reported as an [`SvgGroup`], nested as in the
+/// document and holding the shapes that sit directly inside it, so each
+/// shape appears exactly once, under its nearest group. The geometry a
+/// `<use>` element references belongs to the group holding the `<use>`.
+/// A container that is not a group, such as an `<a>` element, is
+/// transparent: its content belongs to the enclosing group.
+///
+/// `key` selects each shape's layer key; `color_attr` applies to
+/// [`GroupKey::Color`] only.
+///
+/// Returns the shapes outside every `<g>` and the groups directly inside
+/// the document root, in document order.
+pub fn svg_string_to_group_tree(
+    svg_str: &str,
+    scale_x: f64,
+    scale_y: f64,
+    key: GroupKey,
+    color_attr: ColorAttr,
+) -> RaygeoResult<GroupTreeOutput> {
+    let doc = parse_xml(svg_str)
+        .map_err(|e| RaygeoError::SvgParseError(format!("{e}")))?;
+    let root = doc.root_element();
+
+    Ok(traverse_group_tree(root, key, color_attr, scale_x, scale_y))
 }
 
 /// Return a copy of `svg_str` containing only the shapes whose resolved

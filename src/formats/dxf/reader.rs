@@ -58,6 +58,41 @@ pub struct StructuredOutput {
     pub standalone_layers: Vec<(String, Geometry)>,
 }
 
+/// One `INSERT` with the structure of the block it places kept intact.
+#[derive(Clone, Debug)]
+pub struct InsertNode {
+    /// The name of the inserted block.
+    pub block_name: String,
+    /// The layer the `INSERT` itself is on, after layer-0 inheritance.
+    pub layer: String,
+    /// The transform placing the insertion, composed with the insertions
+    /// above it. The block's base point is not subtracted.
+    pub transform: DMat4,
+    /// The entities the block draws itself, grouped by layer, in world
+    /// space. What the insertions inside the block draw is reported in
+    /// `children` instead, so nothing is reported twice.
+    ///
+    /// An insertion of a block that cannot be expanded has no layers and
+    /// no children. The entry is still reported, with the reason in the
+    /// output's issues.
+    pub layers: Vec<(String, Geometry)>,
+    /// The insertions the block contains, in block order.
+    pub children: Vec<InsertNode>,
+}
+
+/// The flattened result plus the block tree that produced it.
+#[derive(Clone, Debug)]
+pub struct InsertTreeOutput {
+    /// The same result [`read`] returns, with every `INSERT` flattened.
+    pub output: ReadOutput,
+    /// One entry per `INSERT` in the ENTITIES section, in document order,
+    /// each keeping the insertions its block contains.
+    pub inserts: Vec<InsertNode>,
+    /// Geometry of entities that are not part of any `INSERT`, grouped
+    /// by layer, in world space.
+    pub standalone_layers: Vec<(String, Geometry)>,
+}
+
 /// What the reader learned that is not geometry.
 #[derive(Clone, Debug, Default)]
 pub struct DxfHeader {
@@ -122,7 +157,7 @@ fn resolved_units_to_mm(header: &DxfHeader, has_header_section: bool) -> f64 {
 /// rather than failing the whole document, so a partly unreadable file
 /// still imports.
 pub fn read(data: &str) -> RaygeoResult<ReadOutput> {
-    read_impl(data, false).map(|structured| structured.output)
+    read_impl(data, Structure::None).map(|read| read.output)
 }
 
 /// Reads a DXF document, keeping each block insertion apart.
@@ -133,10 +168,58 @@ pub fn read(data: &str) -> RaygeoResult<ReadOutput> {
 /// outside blocks is reported separately. This lets a caller treat a
 /// block as one unit instead of merging it into the layers.
 pub fn read_with_inserts(data: &str) -> RaygeoResult<StructuredOutput> {
-    read_impl(data, true)
+    let read = read_impl(data, Structure::Flat)?;
+    Ok(StructuredOutput {
+        output: read.output,
+        inserts: read
+            .inserts
+            .into_iter()
+            .map(InsertOutput::from_node)
+            .collect(),
+        standalone_layers: read.standalone_layers,
+    })
 }
 
-fn read_impl(data: &str, with_inserts: bool) -> RaygeoResult<StructuredOutput> {
+/// Reads a DXF document, keeping the nesting of its block insertions.
+///
+/// The returned output is the same flattening [`read`] performs. In
+/// addition, every `INSERT` in the ENTITIES section is reported with the
+/// entities its block draws itself and, in turn, the insertions the block
+/// contains, so a caller can keep nested blocks as nested units. The
+/// content outside blocks is reported separately.
+pub fn read_with_insert_tree(data: &str) -> RaygeoResult<InsertTreeOutput> {
+    let read = read_impl(data, Structure::Tree)?;
+    Ok(InsertTreeOutput {
+        output: read.output,
+        inserts: read.inserts,
+        standalone_layers: read.standalone_layers,
+    })
+}
+
+/// How much of the block structure a read reports alongside the geometry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Structure {
+    /// None at all: every insertion is merged into the layers.
+    None,
+    /// One entry per top-level insertion, holding its whole content.
+    Flat,
+    /// One entry per insertion, nested as in the drawing.
+    Tree,
+}
+
+/// What a read resolved a document to.
+struct ReadResult {
+    /// Every entity, with insertions expanded.
+    output: ReadOutput,
+    /// One entry per top-level insertion, or empty when the caller did
+    /// not ask for the structure.
+    inserts: Vec<InsertNode>,
+    /// Content outside blocks, grouped by layer, or empty when the caller
+    /// did not ask for the structure.
+    standalone_layers: Vec<(String, Geometry)>,
+}
+
+fn read_impl(data: &str, structure: Structure) -> RaygeoResult<ReadResult> {
     let items = tokenize(data)?;
     let sections = collect_sections(&items);
     let empty = Vec::new();
@@ -164,14 +247,59 @@ fn read_impl(data: &str, with_inserts: bool) -> RaygeoResult<StructuredOutput> {
         units_to_mm,
         &mut issues,
     );
-    let resolved = resolve_blocks(content, &blocks, with_inserts, &mut issues);
+    let resolved = resolve_blocks(content, &blocks, structure, &mut issues);
     let output =
         build_output(resolved.entities, &header, has_header_section, issues);
-    Ok(StructuredOutput {
+    Ok(ReadResult {
         output,
         inserts: resolved.inserts,
         standalone_layers: resolved.standalone_layers,
     })
+}
+
+impl InsertOutput {
+    /// The same insertion with the content of every insertion it contains
+    /// folded into its layers.
+    fn from_node(node: InsertNode) -> Self {
+        let mut layers = node.layers;
+        for child in node.children {
+            merge_layers(&mut layers, child.flattened_layers());
+        }
+        InsertOutput {
+            block_name: node.block_name,
+            layer: node.layer,
+            transform: node.transform,
+            layers,
+        }
+    }
+}
+
+impl InsertNode {
+    /// The content of this insertion and of every insertion it contains,
+    /// grouped by layer.
+    fn flattened_layers(self) -> Vec<(String, Geometry)> {
+        let mut layers = self.layers;
+        for child in self.children {
+            merge_layers(&mut layers, child.flattened_layers());
+        }
+        layers
+    }
+}
+
+/// Merges `layers` into `into`, keeping the order in which each layer
+/// first appears.
+fn merge_layers(
+    into: &mut Vec<(String, Geometry)>,
+    layers: Vec<(String, Geometry)>,
+) {
+    for (name, geometry) in layers {
+        let existing = into.iter_mut().find(|(existing, _)| *existing == name);
+        if let Some((_, existing)) = existing {
+            existing.extend(&geometry);
+        } else {
+            into.push((name, geometry));
+        }
+    }
 }
 
 /// Splits the file into sections, keyed by section name, each holding
@@ -320,27 +448,28 @@ fn parse_blocks(
 }
 
 /// The entities a drawing resolves to, and optionally the structure that
-/// produced them.
+/// produced it.
 struct ResolvedContent {
     /// Every entity, with insertions expanded.
     entities: Vec<Entity>,
     /// One entry per top-level insertion, or empty when the caller did
     /// not ask for the structure.
-    inserts: Vec<InsertOutput>,
-    /// Content outside blocks, grouped by layer, or empty when the
-    /// caller did not ask for the structure.
+    inserts: Vec<InsertNode>,
+    /// Content outside blocks, grouped by layer, or empty when the caller
+    /// did not ask for the structure.
     standalone_layers: Vec<(String, Geometry)>,
 }
 
 /// Replaces each insertion with the block's entities, transformed into
 /// world space.
 ///
-/// When `with_inserts` is true, each top-level insertion is also kept
-/// apart, so the caller can treat its block's content as one unit.
+/// Unless the caller asked for no structure at all, each top-level
+/// insertion is also kept apart as a node, so the caller can treat its
+/// block's content as one unit or walk the insertions it contains.
 fn resolve_blocks(
     content: SectionContent,
     blocks: &HashMap<String, Block>,
-    with_inserts: bool,
+    structure: Structure,
     issues: &mut Vec<String>,
 ) -> ResolvedContent {
     let mut out = Vec::new();
@@ -349,43 +478,31 @@ fn resolve_blocks(
         .into_iter()
         .map(|(layer, shape)| Entity { layer, shape })
         .collect();
-    let standalone_layers = if with_inserts {
-        group_entities_by_layer(&standalone)
-    } else {
+    let standalone_layers = if structure == Structure::None {
         Vec::new()
+    } else {
+        group_entities_by_layer(&standalone)
     };
     out.extend(standalone);
+    let mut expansion = Expansion {
+        blocks,
+        structure,
+        issues,
+    };
     let mut inserts = Vec::new();
     for (insert_layer, insert) in content.inserts {
         let mut stack = Vec::new();
-        if with_inserts {
-            let mut placed = Vec::new();
-            expand_insert(
-                &insert,
-                &insert_layer,
-                blocks,
-                DMat4::IDENTITY,
-                &mut stack,
-                &mut placed,
-                issues,
-            );
-            inserts.push(InsertOutput {
-                block_name: insert.block_name.clone(),
-                layer: normalized_layer_name(&insert_layer),
-                transform: insert.transform,
-                layers: group_entities_by_layer(&placed),
-            });
-            out.extend(placed);
-        } else {
-            expand_insert(
-                &insert,
-                &insert_layer,
-                blocks,
-                DMat4::IDENTITY,
-                &mut stack,
-                &mut out,
-                issues,
-            );
+        let mut placed = Vec::new();
+        let node = expansion.insert(
+            &insert,
+            &insert_layer,
+            DMat4::IDENTITY,
+            &mut stack,
+            &mut placed,
+        );
+        out.extend(placed);
+        if structure != Structure::None {
+            inserts.push(node);
         }
     }
     ResolvedContent {
@@ -445,59 +562,99 @@ fn inherited_layer(name: &str, insert_layer: &str) -> String {
     }
 }
 
-/// Expands one insertion, recursing into blocks it contains.
-///
-/// `parent_transform` maps the containing block's coordinates into world
-/// space. `stack` holds the blocks currently being expanded, so a block
-/// that (indirectly) inserts itself is reported instead of expanded.
-fn expand_insert(
-    insert: &Insert,
-    insert_layer: &str,
-    blocks: &HashMap<String, Block>,
-    parent_transform: DMat4,
-    stack: &mut Vec<String>,
-    out: &mut Vec<Entity>,
-    issues: &mut Vec<String>,
-) {
-    if stack.len() >= MAX_BLOCK_DEPTH {
-        push_issue(
-            issues,
-            format!("block nesting deeper than {MAX_BLOCK_DEPTH} levels"),
-        );
-        return;
-    }
-    if stack.contains(&insert.block_name) {
-        push_issue(
-            issues,
-            format!("block '{}' is inserted circularly", insert.block_name),
-        );
-        return;
-    }
-    let Some(block) = blocks.get(&insert.block_name) else {
-        push_issue(
-            issues,
-            format!(
+/// What an expansion of insertions reads from, and reports to.
+struct Expansion<'a> {
+    /// The blocks the drawing defines.
+    blocks: &'a HashMap<String, Block>,
+    /// How much of the insertion structure to report.
+    structure: Structure,
+    /// What could not be expanded.
+    issues: &'a mut Vec<String>,
+}
+
+impl Expansion<'_> {
+    /// Expands one insertion, recursing into blocks it contains.
+    ///
+    /// `parent_transform` maps the containing block's coordinates into
+    /// world space. `stack` holds the blocks currently being expanded,
+    /// so a block that (indirectly) inserts itself is reported instead
+    /// of expanded.
+    ///
+    /// The content of the insertion and of every insertion it contains
+    /// is appended to `out` in document order. The returned node keeps
+    /// the entities the block draws itself apart from its child
+    /// insertions. A read that asks for no structure gets the node bare,
+    /// with only `out` filled. A block that cannot be expanded yields a
+    /// bare node as well; the reason is added to the issues.
+    fn insert(
+        &mut self,
+        insert: &Insert,
+        insert_layer: &str,
+        parent_transform: DMat4,
+        stack: &mut Vec<String>,
+        out: &mut Vec<Entity>,
+    ) -> InsertNode {
+        let keeps_structure = self.structure != Structure::None;
+        let mut node = InsertNode {
+            block_name: insert.block_name.clone(),
+            layer: normalized_layer_name(insert_layer),
+            transform: parent_transform * insert.transform,
+            layers: Vec::new(),
+            children: Vec::new(),
+        };
+        if stack.len() >= MAX_BLOCK_DEPTH {
+            self.report(format!(
+                "block nesting deeper than {MAX_BLOCK_DEPTH} levels"
+            ));
+            return node;
+        }
+        if stack.contains(&insert.block_name) {
+            self.report(format!(
+                "block '{}' is inserted circularly",
+                insert.block_name
+            ));
+            return node;
+        }
+        let Some(block) = self.blocks.get(&insert.block_name) else {
+            self.report(format!(
                 "block '{}' is referenced but not defined",
                 insert.block_name
-            ),
-        );
-        return;
-    };
-    let local_transform = DMat4::from_translation(-block.base_point);
-    let transform = parent_transform * insert.transform * local_transform;
-    stack.push(insert.block_name.clone());
-    for entity in &block.entities {
-        let layer = inherited_layer(&entity.layer, insert_layer);
-        out.push(Entity {
-            layer,
-            shape: transform_shape(&entity.shape, transform),
-        });
+            ));
+            return node;
+        };
+        let local_transform = DMat4::from_translation(-block.base_point);
+        let transform = parent_transform * insert.transform * local_transform;
+        let mut own = Vec::with_capacity(block.entities.len());
+        for entity in &block.entities {
+            let layer = inherited_layer(&entity.layer, insert_layer);
+            own.push(Entity {
+                layer,
+                shape: transform_shape(&entity.shape, transform),
+            });
+        }
+        stack.push(insert.block_name.clone());
+        let mut placed = Vec::new();
+        for (nested_layer, nested) in &block.inserts {
+            let layer = inherited_layer(nested_layer, insert_layer);
+            let child =
+                self.insert(nested, &layer, transform, stack, &mut placed);
+            if keeps_structure {
+                node.children.push(child);
+            }
+        }
+        stack.pop();
+        if keeps_structure {
+            node.layers = group_entities_by_layer(&own);
+        }
+        out.extend(own);
+        out.extend(placed);
+        node
     }
-    for (nested_layer, nested) in &block.inserts {
-        let layer = inherited_layer(nested_layer, insert_layer);
-        expand_insert(nested, &layer, blocks, transform, stack, out, issues);
+
+    /// Adds a message to the issues, unless it is already there.
+    fn report(&mut self, message: String) {
+        push_issue(self.issues, message);
     }
-    stack.pop();
 }
 
 fn push_issue(issues: &mut Vec<String>, message: String) {

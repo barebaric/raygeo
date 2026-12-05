@@ -16,10 +16,66 @@ import raygeo
 from raygeo import geo
 import typing
 __all__ = [
+    "PageRead",
+    "PdfFormNode",
     "PdfIssue",
     "PdfPage",
     "read_page_geometry",
+    "read_page_geometry_with_forms",
 ]
+
+@typing.final
+class PageRead:
+    r"""
+    A page read that keeps the placement of its forms.
+    """
+    @property
+    def output(self) -> PdfPage:
+        r"""
+        The same result ``read_page_geometry()`` returns, with every form
+        merged into the layers.
+        """
+    @property
+    def forms(self) -> builtins.list[PdfFormNode]:
+        r"""
+        One entry per form XObject the page paints, in painting order,
+        nested as in the content streams.
+        """
+    @property
+    def own_layers(self) -> builtins.list[tuple[typing.Optional[builtins.str], geo.Geometry]]:
+        r"""
+        The geometry the page draws outside every form, as
+        ``(layer_name, geometry)`` pairs in painting order.
+        """
+
+@typing.final
+class PdfFormNode:
+    r"""
+    One form XObject a page paints, with the structure it contains.
+    """
+    @property
+    def name(self) -> builtins.str:
+        r"""
+        The name the form is known by in its resource dictionary.
+        """
+    @property
+    def transform(self) -> geo.Matrix:
+        r"""
+        The transform placing the form in page coordinates, composed with
+        the forms that paint it.
+        """
+    @property
+    def layers(self) -> builtins.list[tuple[typing.Optional[builtins.str], geo.Geometry]]:
+        r"""
+        The geometry the form draws itself, as ``(layer_name, geometry)``
+        pairs in painting order. What the forms it paints draw is reported
+        in ``children`` instead.
+        """
+    @property
+    def children(self) -> builtins.list[PdfFormNode]:
+        r"""
+        The forms the form paints, in painting order.
+        """
 
 @typing.final
 class PdfIssue:
@@ -86,6 +142,31 @@ def read_page_geometry(data: bytes, page_index: int = 0) -> raygeo.formats.pdf.c
         page.
     :returns: Page size, one geometry per optional-content layer, and
         notes about skipped or incomplete content.
+    :raises ValueError: When the document needs a password, is damaged,
+        or the page does not exist.
+    :complexity: O(n) where n = size of the page's content streams
+    """
+
+def read_page_geometry_with_forms(data: bytes, page_index: int = 0) -> raygeo.formats.pdf.content.PageRead:
+    r"""
+    Extract a PDF page's geometry, keeping the placement of its forms.
+    
+    The returned ``output`` is the same result ``read_page_geometry()``
+    returns, with every form XObject merged into the layers. ``forms``
+    holds one entry per form the page paints, nested as in the content
+    streams, each with the geometry the form draws itself and the forms
+    it paints. ``own_layers`` holds the geometry the page draws outside
+    every form, so the two together cover the page without overlap.
+    
+    A form that is painted recursively or nested too deeply yields an
+    entry without layers and children; the reason is in the page's
+    ``issues``.
+    
+    :param data: The PDF file's bytes.
+    :param page_index: Zero-based page index. Defaults to the first
+        page.
+    :returns: The flattened page, the nested forms and the content
+        outside the forms.
     :raises ValueError: When the document needs a password, is damaged,
         or the page does not exist.
     :complexity: O(n) where n = size of the page's content streams

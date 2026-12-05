@@ -1,4 +1,5 @@
 import io
+import sys
 from pathlib import Path
 
 import cairo
@@ -12,6 +13,8 @@ from raygeo.importing import (
 )
 
 ASSETS = Path(__file__).parent.parent / "formats" / "pdf" / "assets"
+HELPERS = Path(__file__).parent.parent / "formats" / "pdf"
+sys.path.insert(0, str(HELPERS))
 
 POINTS_TO_MM = 25.4 / 72
 
@@ -190,3 +193,65 @@ def test_import_pdf_flatten_honors_the_layer_filter():
     layer_a = dict(merged.vectorized.geometries_by_layer)["__default__"].rect()
     assert layer_a[1] == pytest.approx(90)
     assert all_commands[1] == pytest.approx(10)
+
+
+def _form_pdf(content=b"/Fm0 Do", matrix=b"[1 0 0 1 20 20]"):
+    import formbuild_helper
+
+    return formbuild_helper.pdf(
+        {
+            **formbuild_helper.page(
+                resources=b"<< /XObject << /Fm0 5 0 R >> >>",
+                contents=content,
+            ),
+            5: formbuild_helper.form(b"50 50 m 60 60 l S", matrix=matrix),
+        }
+    )
+
+
+def test_import_pdf_lays_a_form_out_as_a_group():
+    result = import_pdf(_form_pdf())
+
+    assert len(result.layout) == 1
+    item = result.layout[0]
+    assert item.layer_id == "__default__"
+    assert item.group_id == "pdf-form-0"
+    assert item.group_name == "Fm0"
+    assert item.geometry is not None
+    assert item.geometry.rect() == pytest.approx((70, 70, 80, 80))
+
+
+def test_import_pdf_keeps_the_content_outside_forms_as_its_own_item():
+    result = import_pdf(_form_pdf(content=b"0 0 m 10 10 l S /Fm0 Do"))
+
+    own, form = result.layout
+    assert own.group_id is None
+    assert own.geometry is not None
+    assert own.geometry.rect() == pytest.approx((0, 0, 10, 10))
+    assert form.group_id == "pdf-form-0"
+
+
+def test_import_pdf_flatten_keeps_a_form_merged():
+    result = import_pdf(
+        _form_pdf(), ImportSpec(layer_import_mode=LayerImportMode.FLATTEN)
+    )
+
+    assert len(result.layout) == 1
+    assert result.layout[0].group_id is None
+
+
+def test_import_pdf_without_forms_lays_out_one_item_per_layer():
+    result = import_pdf((ASSETS / "layers.pdf").read_bytes())
+
+    assert [item.layer_id for item in result.layout] == ["Layer A", "Layer B"]
+    assert [item.group_id for item in result.layout] == [None, None]
+
+
+def test_import_pdf_form_item_covers_the_layer_geometry():
+    result = import_pdf(_form_pdf())
+
+    assert result.vectorized is not None
+    layer = dict(result.vectorized.geometries_by_layer)["__default__"]
+    item = result.layout[0]
+    assert item.geometry is not None
+    assert item.geometry.rect() == pytest.approx(layer.rect())

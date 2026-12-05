@@ -7,9 +7,59 @@ sidebar_label: raygeo.formats.svg
 
 *SVG path data parsed into geometries* SVG parsing and geometry extraction.
 
-Extracts Geometry objects from SVG documents — either as a flat list or grouped by layer or by color
-— and provides parsers for path data and transforms, length handling, metadata extraction and path
-export.
+Extracts Geometry objects from SVG documents — as a flat list, grouped by layer or by color, or as a
+tree of the document's groups — and provides parsers for path data and transforms, length handling,
+metadata extraction and path export.
+
+## GroupKey
+
+How the layer key of a shape is chosen in a group tree.
+
+The key is the bucket a shape's geometry is collected under, so that a caller can turn each key into
+a layer.
+
+**Values:**
+
+- `COLOR` — The shape's color, chosen with the `color_attr` argument.
+- `TOP_LEVEL_GROUP` — The `id` of the top-level `<g>` the shape sits in, when it has one; an empty
+  key for a shape outside every one.
+
+## SvgGroup
+
+One `<g>` element of an SVG document.
+
+### `buckets`
+
+```python
+buckets: list[tuple[str, geo.Geometry]]
+```
+
+The shapes directly inside the group, outside every child group, as `(layer_key, geometry)` pairs in
+key order. A key appears only when it has geometry.
+
+### `children`
+
+```python
+children: list[SvgGroup]
+```
+
+The groups directly inside it, in document order.
+
+### `id`
+
+```python
+id: str
+```
+
+The `id` attribute, or an empty string for a group without one.
+
+### `label`
+
+```python
+label: str
+```
+
+The group's Inkscape label, else its `id`.
 
 ## Functions
 
@@ -222,3 +272,40 @@ avoiding a Python merge loop.
 | `scale_y`    | `float = 1`                      | Y-axis scale factor for coordinate transform. |
 | _Returns_    | `list[tuple[str, geo.Geometry]]` | List of (layer_id, merged_geometry) tuples.   |
 | _Complexity_ |                                  | O(n) where n = size of SVG document           |
+
+### `svg_string_to_group_tree()`
+
+```python
+svg_string_to_group_tree(
+    svg_str: str,
+    scale_x: float = 1,
+    scale_y: float = 1,
+    key: formats.svg.GroupKey = raygeo.formats.svg.GroupKey.TOP_LEVEL_GROUP,
+    color_attr: formats.svg.color.ColorAttr = raygeo.formats.svg.color.ColorAttr.FILL,
+) -> tuple[list[tuple[str, geo.Geometry]], list[formats.svg.SvgGroup]]
+```
+
+Parse an SVG string, keeping the group structure of the document.
+
+Every `<g>` becomes one SvgGroup holding the shapes that sit directly inside it, outside every child
+group. Returns the shapes outside every `<g>` and the groups directly inside the root.
+
+Each shape is collected under a layer key, chosen with `key`: the `id` of the top-level group it
+sits in (an empty key outside every one), or its color. A key appears only when it has geometry.
+
+A group without shapes and without groups of its own is left out. The shapes a `<use>` element
+references belong to the group holding the `<use>`.
+
+| Parameter    | Type                                                                    | Description                                            |
+| ------------ | ----------------------------------------------------------------------- | ------------------------------------------------------ |
+| `svg_str`    | `str`                                                                   | SVG document as a string.                              |
+| `scale_x`    | `float = 1`                                                             | X-axis scale factor for coordinate transform.          |
+| `scale_y`    | `float = 1`                                                             | Y-axis scale factor for coordinate transform.          |
+| `key`        | `formats.svg.GroupKey = raygeo.formats.svg.GroupKey.TOP_LEVEL_GROUP`    | Chooses the layer key of each shape.                   |
+| `color_attr` | `formats.svg.color.ColorAttr = raygeo.formats.svg.color.ColorAttr.FILL` | The color to bucket by when `key` is `GroupKey.COLOR`. |
+| _Returns_    | `tuple[list[tuple[str, geo.Geometry]], list[formats.svg.SvgGroup]]`     | The shapes outside every group and the root's groups.  |
+| _Complexity_ |                                                                         | O(n) where n = size of SVG document                    |
+
+![Layers that hold groups: each keeps the shapes inside it](images/formats-svg-group-tree.png)
+
+*Layers that hold groups: each keeps the shapes inside it*

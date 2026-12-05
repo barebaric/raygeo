@@ -6,12 +6,14 @@ use crate::formats::svg::shape::{
     circle_to_d, ellipse_to_d, is_hidden, line_to_d, poly_to_d, rect_to_d,
 };
 use crate::formats::svg::transform::parse_svg_transform;
+use crate::formats::svg::{GroupKey, SvgGroup};
 use crate::geo::geometry::Geometry;
 use crate::geo::matrix::Matrix;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
+const INKSCAPE_NS: &str = "http://www.inkscape.org/namespaces/inkscape";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 
 pub(crate) const NO_COLOR_BUCKET: &str = "_no_color";
@@ -45,6 +47,34 @@ fn find_element_by_id<'a, 'input>(
 /// should be skipped during normal tree traversal.
 fn is_non_rendering_container(tag: &str) -> bool {
     NON_RENDERING_CONTAINERS.contains(&tag)
+}
+
+/// Whether `tag` is a shape element: one that draws something itself.
+fn is_shape(tag: &str) -> bool {
+    matches!(
+        tag,
+        "path"
+            | "rect"
+            | "circle"
+            | "ellipse"
+            | "line"
+            | "polyline"
+            | "polygon"
+    )
+}
+
+/// The `d` data of a shape element, converted from the attributes its
+/// kind uses.
+fn shape_path_data(node: roxmltree::Node) -> Option<String> {
+    match node.tag_name().name() {
+        "path" => node.attribute("d").map(String::from),
+        "rect" => rect_to_d(&node),
+        "circle" => circle_to_d(&node),
+        "ellipse" => ellipse_to_d(&node),
+        "line" => line_to_d(&node),
+        "polyline" | "polygon" => poly_to_d(&node),
+        _ => None,
+    }
 }
 
 pub(crate) fn traverse(
@@ -98,61 +128,17 @@ fn traverse_impl(
             }
             return;
         }
-        "path" => {
-            if let Some(d) = node.attribute("d") {
-                if let Ok(g) =
-                    parse_svg_path_data(d, &combined, scale_x, scale_y)
-                {
-                    geos.extend(g);
+        _ => {
+            if is_shape(node.tag_name().name()) {
+                if let Some(d) = shape_path_data(node) {
+                    if let Ok(geometries) =
+                        parse_svg_path_data(&d, &combined, scale_x, scale_y)
+                    {
+                        geos.extend(geometries);
+                    }
                 }
             }
         }
-        "rect" => {
-            if let Some(d) = rect_to_d(&node) {
-                if let Ok(g) =
-                    parse_svg_path_data(&d, &combined, scale_x, scale_y)
-                {
-                    geos.extend(g);
-                }
-            }
-        }
-        "circle" => {
-            if let Some(d) = circle_to_d(&node) {
-                if let Ok(g) =
-                    parse_svg_path_data(&d, &combined, scale_x, scale_y)
-                {
-                    geos.extend(g);
-                }
-            }
-        }
-        "ellipse" => {
-            if let Some(d) = ellipse_to_d(&node) {
-                if let Ok(g) =
-                    parse_svg_path_data(&d, &combined, scale_x, scale_y)
-                {
-                    geos.extend(g);
-                }
-            }
-        }
-        "line" => {
-            if let Some(d) = line_to_d(&node) {
-                if let Ok(g) =
-                    parse_svg_path_data(&d, &combined, scale_x, scale_y)
-                {
-                    geos.extend(g);
-                }
-            }
-        }
-        "polyline" | "polygon" => {
-            if let Some(d) = poly_to_d(&node) {
-                if let Ok(g) =
-                    parse_svg_path_data(&d, &combined, scale_x, scale_y)
-                {
-                    geos.extend(g);
-                }
-            }
-        }
-        _ => {}
     }
 
     for child in node.children() {
@@ -237,17 +223,7 @@ fn traverse_by_color_impl(
         return;
     }
 
-    let is_shape = matches!(
-        tag,
-        "path"
-            | "rect"
-            | "circle"
-            | "ellipse"
-            | "line"
-            | "polyline"
-            | "polygon"
-    );
-    if is_shape {
+    if is_shape(tag) {
         let bucket_keys = bucket_keys_for(node, mode);
         for key in bucket_keys {
             add_to_bucket(node, combined, &key, buckets, scale_x, scale_y);
@@ -320,18 +296,249 @@ fn add_to_bucket(
     scale_y: f64,
 ) {
     let entry = buckets.entry(key.to_string()).or_default();
-    let d = match node.tag_name().name() {
-        "path" => node.attribute("d").map(String::from),
-        "rect" => rect_to_d(&node),
-        "circle" => circle_to_d(&node),
-        "ellipse" => ellipse_to_d(&node),
-        "line" => line_to_d(&node),
-        "polyline" | "polygon" => poly_to_d(&node),
-        _ => None,
-    };
-    if let Some(d) = d {
+    if let Some(d) = shape_path_data(node) {
         if let Ok(g) = parse_svg_path_data(&d, &combined, scale_x, scale_y) {
             entry.extend(g);
+        }
+    }
+}
+
+// ── Group tree extraction ─────────────────────────────────────────
+
+/// Geometry collected per layer key.
+type ShapeBuckets = BTreeMap<String, Geometry>;
+
+/// Walks the SVG tree keeping the group structure it finds.
+///
+/// Every `<g>` becomes one group holding the shapes directly inside it.
+/// A group without shapes and without groups of its own is left out. The
+/// definition a `<use>` references is not part of that structure, so its
+/// shapes belong to the group holding the `<use>`.
+struct GroupWalk {
+    key: GroupKey,
+    color_attr: ColorAttr,
+    scale_x: f64,
+    scale_y: f64,
+    visited: HashSet<String>,
+}
+
+/// Walks the SVG tree keeping its group structure. Returns the shapes
+/// outside every `<g>` and the groups directly inside the root, each with
+/// its geometry per layer key.
+pub(crate) fn traverse_group_tree(
+    root: roxmltree::Node,
+    key: GroupKey,
+    color_attr: ColorAttr,
+    scale_x: f64,
+    scale_y: f64,
+) -> (Vec<(String, Geometry)>, Vec<SvgGroup>) {
+    let mut walk = GroupWalk {
+        key,
+        color_attr,
+        scale_x,
+        scale_y,
+        visited: HashSet::new(),
+    };
+    let mut buckets = ShapeBuckets::new();
+    let mut children = Vec::new();
+    if !is_hidden(&root) {
+        walk.children_of(
+            root,
+            Matrix::identity(),
+            "",
+            &mut buckets,
+            &mut children,
+        );
+    }
+    (finish_buckets(buckets), children)
+}
+
+/// The buckets of a group or of the document root, without the keys that
+/// collected nothing.
+fn finish_buckets(buckets: ShapeBuckets) -> Vec<(String, Geometry)> {
+    buckets
+        .into_iter()
+        .filter(|(_, geometry)| !geometry.is_empty())
+        .collect()
+}
+
+/// The name a group is known by: its Inkscape label, else its `id`.
+fn group_label(node: roxmltree::Node, id: &str) -> String {
+    node.attribute((INKSCAPE_NS, "label"))
+        .or_else(|| node.attribute("label"))
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or(id)
+        .to_string()
+}
+
+impl GroupWalk {
+    /// Places each element child of `node`. A group becomes a group of
+    /// its own, a shape or a `<use>` joins `buckets`, and any other
+    /// container is transparent: its children are placed as if they were
+    /// `node`'s own.
+    ///
+    /// `layer_key` is the key of the top-level group the content sits in,
+    /// or empty outside every one. A group is top-level when `node` is
+    /// the document root.
+    fn children_of(
+        &mut self,
+        node: roxmltree::Node,
+        parent_tfm: Matrix,
+        layer_key: &str,
+        buckets: &mut ShapeBuckets,
+        children: &mut Vec<SvgGroup>,
+    ) {
+        let is_root = node.tag_name().name() == "svg";
+        for child in node.children() {
+            if !child.is_element() || is_hidden(&child) {
+                continue;
+            }
+            let tag = child.tag_name().name();
+            if is_non_rendering_container(tag) {
+                continue;
+            }
+            let local =
+                parse_svg_transform(child.attribute("transform").unwrap_or(""));
+            let combined = parent_tfm * local;
+            if tag == "g" {
+                let id = child.attribute("id").unwrap_or("");
+                let key = if is_root && !id.is_empty() {
+                    id
+                } else {
+                    layer_key
+                };
+                let group = self.group(child, id, combined, key);
+                if !group.buckets.is_empty() || !group.children.is_empty() {
+                    children.push(group);
+                }
+            } else if tag == "use" {
+                self.expand_use(child, combined, layer_key, buckets);
+            } else if is_shape(tag) {
+                self.add_shape(child, combined, layer_key, buckets);
+            } else {
+                self.children_of(child, combined, layer_key, buckets, children);
+            }
+        }
+    }
+
+    /// One `<g>` element: the shapes directly inside it, and its groups.
+    fn group(
+        &mut self,
+        node: roxmltree::Node,
+        id: &str,
+        tfm: Matrix,
+        layer_key: &str,
+    ) -> SvgGroup {
+        let mut group = SvgGroup {
+            id: id.to_string(),
+            label: group_label(node, id),
+            buckets: Vec::new(),
+            children: Vec::new(),
+        };
+        let mut buckets = ShapeBuckets::new();
+        self.children_of(
+            node,
+            tfm,
+            layer_key,
+            &mut buckets,
+            &mut group.children,
+        );
+        group.buckets = finish_buckets(buckets);
+        group
+    }
+
+    /// Collects the shapes a `<use>` element references into `buckets`.
+    fn expand_use(
+        &mut self,
+        node: roxmltree::Node,
+        tfm: Matrix,
+        layer_key: &str,
+        buckets: &mut ShapeBuckets,
+    ) {
+        let Some(href) = resolve_use_href(node) else {
+            return;
+        };
+        if self.visited.contains(&href) {
+            return;
+        }
+        let doc = node.document();
+        let Some(target) = find_element_by_id(doc, &href) else {
+            return;
+        };
+        if is_hidden(&target) {
+            return;
+        }
+        let x = node
+            .attribute("x")
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let y = node
+            .attribute("y")
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let use_tfm = tfm * Matrix::from_translation(x, y);
+        self.visited.insert(href.clone());
+        self.flatten(target, use_tfm, layer_key, buckets);
+        self.visited.remove(&href);
+    }
+
+    /// Collects every shape below `node` into `buckets`, whatever groups
+    /// it passes through.
+    fn flatten(
+        &mut self,
+        node: roxmltree::Node,
+        parent_tfm: Matrix,
+        layer_key: &str,
+        buckets: &mut ShapeBuckets,
+    ) {
+        if is_hidden(&node) {
+            return;
+        }
+        let local =
+            parse_svg_transform(node.attribute("transform").unwrap_or(""));
+        let combined = parent_tfm * local;
+        let tag = node.tag_name().name();
+        if tag == "use" {
+            self.expand_use(node, combined, layer_key, buckets);
+        } else if is_shape(tag) {
+            self.add_shape(node, combined, layer_key, buckets);
+        } else {
+            for child in node.children() {
+                let child_tag = child.tag_name().name();
+                if child.is_element() && !is_non_rendering_container(child_tag)
+                {
+                    self.flatten(child, combined, layer_key, buckets);
+                }
+            }
+        }
+    }
+
+    /// Adds one shape to the bucket of each of its layer keys.
+    fn add_shape(
+        &mut self,
+        node: roxmltree::Node,
+        combined: Matrix,
+        layer_key: &str,
+        buckets: &mut ShapeBuckets,
+    ) {
+        let keys: Vec<String> = match self.key {
+            GroupKey::TopLevelGroup => vec![layer_key.to_string()],
+            GroupKey::Color => bucket_keys_for(node, self.color_attr),
+        };
+        let Some(d) = shape_path_data(node) else {
+            return;
+        };
+        let Ok(geometries) =
+            parse_svg_path_data(&d, &combined, self.scale_x, self.scale_y)
+        else {
+            return;
+        };
+        for key in keys {
+            let entry = buckets.entry(key).or_default();
+            for geometry in &geometries {
+                entry.extend(geometry);
+            }
         }
     }
 }
@@ -388,17 +595,7 @@ fn collect_color_remove_ranges_impl(
         return;
     }
 
-    let is_shape = matches!(
-        tag,
-        "path"
-            | "rect"
-            | "circle"
-            | "ellipse"
-            | "line"
-            | "polyline"
-            | "polygon"
-    );
-    if is_shape {
+    if is_shape(tag) {
         let keys = bucket_keys_for(node, mode);
         if !keys.iter().any(|k| k == color_key) {
             remove.push(node.range());
@@ -451,17 +648,7 @@ fn subtree_matches_color(
         return false;
     }
 
-    let is_shape = matches!(
-        tag,
-        "path"
-            | "rect"
-            | "circle"
-            | "ellipse"
-            | "line"
-            | "polyline"
-            | "polygon"
-    );
-    if is_shape {
+    if is_shape(tag) {
         let keys = bucket_keys_for(node, mode);
         if keys.iter().any(|k| k == color_key) {
             return true;
