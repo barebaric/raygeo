@@ -23,13 +23,13 @@ const NON_RENDERING_CONTAINERS: &[&str] = &["defs", "symbol"];
 /// Resolve the target element ID from a `<use>` element's `href` or
 /// `xlink:href` attribute, stripping the leading `#`.
 fn resolve_use_href(node: roxmltree::Node) -> Option<String> {
-    if let Some(href) = node.attribute("href") {
-        return Some(href.trim_start_matches('#').to_string());
-    }
-    if let Some(href) = node.attribute((XLINK_NS, "href")) {
-        return Some(href.trim_start_matches('#').to_string());
-    }
-    None
+    // roxmltree 0.21 also matches namespaced attributes by local name.
+    let href = node
+        .attributes()
+        .find(|attr| attr.namespace().is_none() && attr.name() == "href")
+        .map(|attr| attr.value())
+        .or_else(|| node.attribute((XLINK_NS, "href")))?;
+    Some(href.trim_start_matches('#').to_string())
 }
 
 /// Find the first element with the given `id` attribute in the document.
