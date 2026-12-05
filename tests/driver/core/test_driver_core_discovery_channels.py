@@ -563,34 +563,21 @@ async def test_network_scan_failure_returns_empty(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_network_devices_real_browse(monkeypatch):
+async def test_network_devices_real_browse(monkeypatch, announced_service):
     """End to end without a scanner fake: the channel hands the
     declared types to the real Rust browse as a set."""
-    zeroconf = pytest.importorskip("zeroconf")
-    from zeroconf.asyncio import AsyncZeroconf
-
     from raygeo.driver.core.discovery import mdns_scan
 
     monkeypatch.setattr(
         mdns_channel, "scan_mdns_services", mdns_scan.scan_mdns_services
     )
-    service_type = "_octoprint._tcp.local."
-    info = zeroconf.ServiceInfo(
-        service_type,
-        f"OctoPrint on octopi.{service_type}",
-        port=80,
-        addresses=[b"\xc0\xa8\x01\x2a"],  # 192.168.1.42
-        server="octopi.local.",
-    )
-    aiozc = AsyncZeroconf()
-    await aiozc.async_register_service(info)
-    try:
-        devices = await find_network_devices([FakeOctoPrintDriver])
-    finally:
-        await aiozc.async_unregister_service(info)
-        await aiozc.async_close()
-    assert len(devices) == 1
-    assert devices[0].params == {"host": "192.168.1.42", "port": 80}
+    devices = await find_network_devices([FakeOctoPrintDriver])
+    announced = [
+        d for d in devices if d.identity.banner == announced_service.name
+    ]
+    assert [d.params for d in announced] == [
+        {"host": "192.168.1.42", "port": 80}
+    ]
 
 
 # ----- fingerprint pass -------------------------------------------------

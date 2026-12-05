@@ -8,40 +8,12 @@ machine.
 import asyncio
 
 import pytest
-import pytest_asyncio
 
 from raygeo.driver.core.discovery.mdns_scan import (
     MDNSService,
     normalize_service_type,
     scan_mdns_services,
 )
-
-_OCTOPRINT_TYPE = "_octoprint._tcp.local."
-_OCTOPRINT_NAME = f"OctoPrint on octopi.{_OCTOPRINT_TYPE}"
-
-
-@pytest_asyncio.fixture
-async def announced_service():
-    """Registers a known service via zeroconf for the duration of a
-    test, so the Rust browse has something real to resolve."""
-    zeroconf = pytest.importorskip("zeroconf")
-    from zeroconf.asyncio import AsyncZeroconf
-
-    info = zeroconf.ServiceInfo(
-        _OCTOPRINT_TYPE,
-        _OCTOPRINT_NAME,
-        port=80,
-        addresses=[b"\xc0\xa8\x01\x2a"],  # 192.168.1.42
-        properties={b"path": b"/", b"version": b"1.9.3"},
-        server="octopi.local.",
-    )
-    aiozc = AsyncZeroconf()
-    await aiozc.async_register_service(info)
-    try:
-        yield info
-    finally:
-        await aiozc.async_unregister_service(info)
-        await aiozc.async_close()
 
 
 def test_normalize_service_type():
@@ -57,13 +29,13 @@ def test_normalize_service_type():
 @pytest.mark.asyncio
 async def test_scan_returns_resolved_services(announced_service):
     services = await scan_mdns_services(["_octoprint._tcp.local."])
-    match = [s for s in services if s.name == "OctoPrint on octopi"]
+    match = [s for s in services if s.name == announced_service.name]
     assert len(match) == 1
     service = match[0]
     assert isinstance(service, MDNSService)
     assert service.host == "192.168.1.42"
     assert service.port == 80
-    assert service.server == "octopi.local"
+    assert service.server == announced_service.server
     assert service.service_type == "_octoprint._tcp"
     assert service.txt == {"path": "/", "version": "1.9.3"}
 
@@ -110,4 +82,4 @@ async def test_scan_accepts_set_of_service_types(announced_service):
     """The network channel hands the declared types over as a set;
     the scanner must accept any iterable, not just sequences."""
     services = await scan_mdns_services({"_octoprint._tcp"}, 2.0)
-    assert any(s.name == "OctoPrint on octopi" for s in services)
+    assert any(s.name == announced_service.name for s in services)

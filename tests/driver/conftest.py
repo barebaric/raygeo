@@ -1,11 +1,14 @@
-"""Shared fixtures: sessions driven against the GRBL firmware
-emulator (raygeo.driver.grbl.emulator)."""
+"""Shared fixtures for the driver tests: sessions driven against the
+GRBL firmware emulator (raygeo.driver.grbl.emulator), and services
+announced on the local network."""
 
 import asyncio
 import faulthandler
 import os
 import sys
 import time
+import uuid
+from dataclasses import dataclass
 
 import pytest
 
@@ -171,3 +174,56 @@ def server_port(server) -> int:
     sockets = server.sockets
     assert sockets, "server has no listening sockets"
     return sockets[0].getsockname()[1]
+
+
+OCTOPRINT_TYPE = "_octoprint._tcp.local."
+
+
+@dataclass(frozen=True)
+class AnnouncedService:
+    """What a test tells its announced service apart by."""
+
+    # The instance name, as a browse reports it.
+    name: str
+    # The host name, without its trailing dot.
+    server: str
+
+
+@pytest.fixture
+async def announced_service():
+    """Announces an OctoPrint service on the local network.
+
+    The announcement is real, so it reaches every mDNS listener around:
+    other test processes, and whatever else announces on the network.
+    Its instance name and its host name are therefore unique each time.
+
+    A fixed instance name collides with the same test announcing in
+    another worker. A fixed host name is shared by announcements that
+    know nothing of each other, and withdrawing one of them flushes the
+    host record from the caches of the listeners that still resolve it:
+    a listener spares the record only while a service of its own still
+    uses it.
+    """
+    zeroconf = pytest.importorskip("zeroconf")
+    from zeroconf.asyncio import AsyncZeroconf
+
+    suffix = uuid.uuid4().hex[:8]
+    service = AnnouncedService(
+        name=f"OctoPrint on test-{suffix}",
+        server=f"octopi-{suffix}.local",
+    )
+    info = zeroconf.ServiceInfo(
+        OCTOPRINT_TYPE,
+        f"{service.name}.{OCTOPRINT_TYPE}",
+        port=80,
+        addresses=[b"\xc0\xa8\x01\x2a"],  # 192.168.1.42
+        properties={b"path": b"/", b"version": b"1.9.3"},
+        server=f"{service.server}.",
+    )
+    aiozc = AsyncZeroconf()
+    await aiozc.async_register_service(info)
+    try:
+        yield service
+    finally:
+        await aiozc.async_unregister_service(info)
+        await aiozc.async_close()
