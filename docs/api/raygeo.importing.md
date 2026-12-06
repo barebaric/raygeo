@@ -128,11 +128,10 @@ A warning or error raised while importing.
 ### `code`
 
 ```python
-code: str
+code: ImportNoticeCode
 ```
 
-Lower-case identifier of the notice, such as `"no_pages"`, for applications that translate it
-themselves.
+What the notice is about, for applications that translate it themselves.
 
 ### `detail`
 
@@ -149,6 +148,32 @@ message: str
 ```
 
 The notice as an English sentence.
+
+## ImportNoticeCode
+
+What a warning or error is about.
+
+An embedding application translates a notice by matching on this value, so the set of possible
+notices is part of the API rather than something a caller has to discover by reading strings.
+
+**Values:**
+
+- `CONTENT_DAMAGED` — Unreadable tokens were skipped in the page content.
+- `DOTTED_LINES` — Dotted lines are not returned.
+- `ENCRYPTED` — The file is encrypted and cannot be read.
+- `FONT_NOT_EMBEDDED` — A font is not embedded; a system font was used.
+- `FONT_UNSUPPORTED` — A font program could not be read.
+- `FORM_RECURSION` — A form XObject invokes itself and was skipped.
+- `GLYPH_MISSING` — Glyphs of an embedded font could not be found.
+- `GRAPHICS_STATE_DEPTH` — The graphics state is nested too deeply.
+- `IMPORT_FAILED` — The file could not be read for a reason without a code of its own.
+- `INLINE_IMAGES` — Images are not returned.
+- `MODE_UNSUPPORTED` — The requested mode is not implemented by the reader.
+- `NO_PAGES` — The file contains no pages.
+- `NO_VECTOR_GEOMETRY` — The file contains no vector geometry.
+- `PAGE_BOX_DEFAULTED` — The page has no usable MediaBox.
+- `PAGE_TOO_COMPLEX` — The page is too complex; part of it was not read.
+- `TEXT_UNSUPPORTED` — Text could not be read at all.
 
 ## ImportResult
 

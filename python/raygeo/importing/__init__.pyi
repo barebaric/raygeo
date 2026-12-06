@@ -24,6 +24,7 @@ __all__ = [
     "ImportMode",
     "ImportNode",
     "ImportNotice",
+    "ImportNoticeCode",
     "ImportResult",
     "ImportSpec",
     "LayerGeometry",
@@ -111,10 +112,10 @@ class ImportNotice:
     A warning or error raised while importing.
     """
     @property
-    def code(self) -> builtins.str:
+    def code(self) -> ImportNoticeCode:
         r"""
-        Lower-case identifier of the notice, such as ``"no_pages"``, for
-        applications that translate it themselves.
+        What the notice is about, for applications that translate it
+        themselves.
         """
     @property
     def detail(self) -> typing.Optional[builtins.str]:
@@ -450,6 +451,80 @@ class ImportMode(enum.Enum):
     TRACE = ...
     r"""
     Trace a raster representation of the file.
+    """
+
+@typing.final
+class ImportNoticeCode(enum.Enum):
+    r"""
+    What a warning or error is about.
+    
+    An embedding application translates a notice by matching on this
+    value, so the set of possible notices is part of the API rather than
+    something a caller has to discover by reading strings.
+    """
+    CONTENT_DAMAGED = ...
+    r"""
+    Unreadable tokens were skipped in the page content.
+    """
+    PAGE_TOO_COMPLEX = ...
+    r"""
+    The page is too complex; part of it was not read.
+    """
+    FORM_RECURSION = ...
+    r"""
+    A form XObject invokes itself and was skipped.
+    """
+    GRAPHICS_STATE_DEPTH = ...
+    r"""
+    The graphics state is nested too deeply.
+    """
+    DOTTED_LINES = ...
+    r"""
+    Dotted lines are not returned.
+    """
+    INLINE_IMAGES = ...
+    r"""
+    Images are not returned.
+    """
+    PAGE_BOX_DEFAULTED = ...
+    r"""
+    The page has no usable MediaBox.
+    """
+    FONT_NOT_EMBEDDED = ...
+    r"""
+    A font is not embedded; a system font was used.
+    """
+    FONT_UNSUPPORTED = ...
+    r"""
+    A font program could not be read.
+    """
+    TEXT_UNSUPPORTED = ...
+    r"""
+    Text could not be read at all.
+    """
+    GLYPH_MISSING = ...
+    r"""
+    Glyphs of an embedded font could not be found.
+    """
+    NO_VECTOR_GEOMETRY = ...
+    r"""
+    The file contains no vector geometry.
+    """
+    NO_PAGES = ...
+    r"""
+    The file contains no pages.
+    """
+    ENCRYPTED = ...
+    r"""
+    The file is encrypted and cannot be read.
+    """
+    IMPORT_FAILED = ...
+    r"""
+    The file could not be read for a reason without a code of its own.
+    """
+    MODE_UNSUPPORTED = ...
+    r"""
+    The requested mode is not implemented by the reader.
     """
 
 @typing.final

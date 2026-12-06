@@ -7,6 +7,7 @@ import pytest
 
 from raygeo.importing import (
     ImportMode,
+    ImportNoticeCode,
     ImportSpec,
     LayerImportMode,
     import_pdf,
@@ -123,7 +124,7 @@ def test_import_pdf_with_no_geometry_reports_empty_default_layer():
     assert len(result.layout) == 1
     assert result.layout[0].layer_ids == ["__default__"]
     assert [notice.code for notice in result.warnings] == [
-        "no_vector_geometry"
+        ImportNoticeCode.NO_VECTOR_GEOMETRY
     ]
 
 
@@ -158,7 +159,9 @@ def test_import_pdf_reports_structured_notices():
     result = import_pdf(raw_pdf(b"10 10 m @@@ 190 190 l S"))
 
     assert result.errors == []
-    assert [notice.code for notice in result.warnings] == ["content_damaged"]
+    assert [notice.code for notice in result.warnings] == [
+        ImportNoticeCode.CONTENT_DAMAGED
+    ]
     assert result.warnings[0].message
 
 
@@ -168,7 +171,9 @@ def test_import_pdf_reports_a_missing_page():
     result = import_pdf(raw_pdf(b"", pages=0))
 
     assert result.parsed is None
-    assert [notice.code for notice in result.errors] == ["no_pages"]
+    assert [notice.code for notice in result.errors] == [
+        ImportNoticeCode.NO_PAGES
+    ]
 
 
 def test_import_pdf_flatten_honors_the_layer_filter():

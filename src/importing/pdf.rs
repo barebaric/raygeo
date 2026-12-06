@@ -1,7 +1,7 @@
 //! The PDF import through the generic pipeline.
 
 use crate::error::RaygeoError;
-use crate::formats::pdf::content::PdfIssue;
+use crate::formats::pdf::content::{PdfIssue, PdfIssueCode};
 use crate::formats::pdf::{self, POINTS_TO_MM};
 use crate::geo::geometry::Geometry;
 use crate::geo::types::Rect;
@@ -9,8 +9,8 @@ use crate::geo::types::Rect;
 use super::layout;
 use super::{
     ImportGroup, ImportManifest, ImportMode, ImportNode, ImportNotice,
-    ImportResult, ImportShape, ImportSpec, LayerGeometry, LayerImportMode,
-    LayerInfo, LayoutItem, ParsedDocument, VectorizedDocument,
+    ImportNoticeCode, ImportResult, ImportShape, ImportSpec, LayerGeometry,
+    LayerImportMode, LayerInfo, LayoutItem, ParsedDocument, VectorizedDocument,
 };
 
 /// The virtual layer id used for content that has no source layer.
@@ -59,13 +59,13 @@ pub(crate) fn import(data: &[u8], spec: &ImportSpec) -> ImportResult {
 
     if spec.mode == ImportMode::Trace {
         return stopped(vec![ImportNotice::new(
-            "trace_unsupported",
+            ImportNoticeCode::ModeUnsupported,
             "PDF trace vectorization is not part of the format reader",
         )]);
     }
     if info.page_count == 0 {
         return stopped(vec![ImportNotice::new(
-            "no_pages",
+            ImportNoticeCode::NoPages,
             "PDF file contains no pages",
         )]);
     }
@@ -150,7 +150,7 @@ pub(crate) fn import(data: &[u8], spec: &ImportSpec) -> ImportResult {
         .all(|(_, geometry)| geometry.is_empty())
     {
         warnings.push(ImportNotice::new(
-            "no_vector_geometry",
+            ImportNoticeCode::NoVectorGeometry,
             "PDF contains no vector geometry",
         ));
     }
@@ -166,10 +166,10 @@ pub(crate) fn import(data: &[u8], spec: &ImportSpec) -> ImportResult {
 }
 
 /// The notice code of an error from the format reader.
-fn code_of(error: &RaygeoError) -> &'static str {
+fn code_of(error: &RaygeoError) -> ImportNoticeCode {
     match error {
-        RaygeoError::PdfEncrypted => "encrypted",
-        _ => "import_failed",
+        RaygeoError::PdfEncrypted => ImportNoticeCode::Encrypted,
+        _ => ImportNoticeCode::ImportFailed,
     }
 }
 
@@ -318,9 +318,28 @@ fn layer_geometry(
 
 fn notice_of(issue: &PdfIssue) -> ImportNotice {
     ImportNotice {
-        code: issue.code.as_str().to_string(),
+        code: notice_code_of(issue.code),
         detail: issue.detail.clone(),
         message: issue.message(),
+    }
+}
+
+/// The import-level code that stands for one reader issue.
+fn notice_code_of(code: PdfIssueCode) -> ImportNoticeCode {
+    match code {
+        PdfIssueCode::ContentDamaged => ImportNoticeCode::ContentDamaged,
+        PdfIssueCode::PageTooComplex => ImportNoticeCode::PageTooComplex,
+        PdfIssueCode::FormRecursion => ImportNoticeCode::FormRecursion,
+        PdfIssueCode::GraphicsStateDepth => {
+            ImportNoticeCode::GraphicsStateDepth
+        }
+        PdfIssueCode::DottedLines => ImportNoticeCode::DottedLines,
+        PdfIssueCode::InlineImages => ImportNoticeCode::InlineImages,
+        PdfIssueCode::PageBoxDefaulted => ImportNoticeCode::PageBoxDefaulted,
+        PdfIssueCode::FontNotEmbedded => ImportNoticeCode::FontNotEmbedded,
+        PdfIssueCode::FontUnsupported => ImportNoticeCode::FontUnsupported,
+        PdfIssueCode::TextUnsupported => ImportNoticeCode::TextUnsupported,
+        PdfIssueCode::GlyphMissing => ImportNoticeCode::GlyphMissing,
     }
 }
 
