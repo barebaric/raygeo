@@ -166,6 +166,55 @@ jobs:
           EOF
           npx --yes pyright --pythonpath "$(which python)" /tmp/test_stubs.py
 
+  # Regenerate the checked-in stubs and API docs and fail when they
+  # differ from what is committed. Keeps the "run make stubs and make
+  # docs after API changes" rule from silently going stale.
+  generated-files:
+    name: Generated files up to date
+    runs-on: ubuntu-latest
+    # The first run pays two full Rust builds (release editable install,
+    # then the dev-profile stub_gen); later runs hit the cache.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # make stubs rebuilds the crate with the python feature; reuse
+      # dependency artifacts between runs.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      # Editable install so docs generation imports the module built
+      # from this exact checkout. The docs extra pins the renderer
+      # (matplotlib) so the check cannot trip on rendering drift.
+      - name: Install package with docs dependencies
+        run: pip install -e ".[docs]"
+
+      - name: Regenerate stubs
+        run: make stubs
+
+      - name: Regenerate docs
+        run: make docs
+
+      # Plain git diff would miss files the generators stopped writing;
+      # porcelain status also catches created and deleted files.
+      - name: Fail on changes
+        run: |
+          changes="$(git status --porcelain -- python docs)"
+          if [ -n "$changes" ]; then
+            echo "$changes"
+            echo "::error::Generated files are stale. Run 'make stubs && make docs' locally and commit the result."
+            exit 1
+          fi
+
   test-linux:
     name: Tests (ubuntu-latest)
     needs: linux-wheel
