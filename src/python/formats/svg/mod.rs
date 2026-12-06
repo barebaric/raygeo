@@ -468,6 +468,18 @@ pub struct PySvgShape {
     /// The shape's geometry, in the document's own units.
     #[pyo3(get)]
     pub geometry: Geometry,
+    /// The color of the shape's fill, as lowercase ``#rrggbb``, or
+    /// ``None`` when it is absent or ``none``.
+    #[pyo3(get)]
+    pub fill_color: Option<String>,
+    /// The color of the shape's stroke, as lowercase ``#rrggbb``, or
+    /// ``None`` when it is absent or ``none``.
+    ///
+    /// Fill and stroke are reported apart because a path can be painted
+    /// with two colors, and a color-keyed import makes each of them its
+    /// own layer.
+    #[pyo3(get)]
+    pub stroke_color: Option<String>,
 }
 
 impl PySvgShape {
@@ -478,6 +490,8 @@ impl PySvgShape {
             geometry: Geometry {
                 inner: shape.geometry,
             },
+            fill_color: shape.fill_color,
+            stroke_color: shape.stroke_color,
         }
     }
 }
