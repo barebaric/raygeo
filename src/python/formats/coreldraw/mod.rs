@@ -198,10 +198,10 @@ fn py_write(geometry: &Geometry) -> PyResult<Vec<u8>> {
     python = r#"
     import raygeo
     import raygeo.geo
-    from typing import Sequence
+    import collections.abc
 
     def write_layers(
-        layers: Sequence[tuple[str, raygeo.geo.Geometry]],
+        layers: collections.abc.Sequence[tuple[str, raygeo.geo.Geometry]],
     ) -> bytes:
         """Write one CorelDRAW layer per named geometry.
 

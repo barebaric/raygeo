@@ -15,6 +15,7 @@ result can be opened in CorelDRAW and other vector editors.
 """
 
 import builtins
+import collections.abc
 import enum
 import raygeo
 from raygeo import geo
@@ -150,7 +151,7 @@ def write(geometry: raygeo.geo.Geometry) -> bytes:
     :complexity: O(n) where n = number of commands
     """
 
-def write_layers(layers: Sequence[tuple[str, raygeo.geo.Geometry]]) -> bytes:
+def write_layers(layers: collections.abc.Sequence[tuple[str, raygeo.geo.Geometry]]) -> bytes:
     r"""
     Write one CorelDRAW layer per named geometry.
     
