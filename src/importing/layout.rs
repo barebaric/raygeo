@@ -34,8 +34,7 @@ pub fn calculate_layout(
             items.push(calculate_layout_item(
                 layer.content_bounds,
                 parsed,
-                Some(layer.layer_id.clone()),
-                Some(layer.name.clone()),
+                vec![layer.layer_id.clone()],
                 layer.color.clone(),
                 None,
                 None,
@@ -46,8 +45,7 @@ pub fn calculate_layout(
             items.push(calculate_layout_item(
                 parsed.document_bounds,
                 parsed,
-                None,
-                None,
+                Vec::new(),
                 None,
                 None,
                 None,
@@ -62,7 +60,13 @@ pub fn calculate_layout(
             })
             .unwrap_or(parsed.document_bounds);
         vec![calculate_layout_item(
-            bounds, parsed, None, None, None, None, None, None,
+            bounds,
+            parsed,
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
         )]
     }
 }
@@ -76,11 +80,10 @@ fn is_selected(layer: &LayerGeometry, active: Option<&Vec<String>>) -> bool {
 pub fn calculate_layout_item(
     bounds: Rect,
     parsed: &ParsedDocument,
-    layer_id: Option<String>,
-    layer_name: Option<String>,
+    layer_ids: Vec<String>,
     color: Option<String>,
-    group_id: Option<String>,
-    group_name: Option<String>,
+    node_id: Option<String>,
+    node_name: Option<String>,
     geometry: Option<crate::geo::geometry::Geometry>,
 ) -> LayoutItem {
     let mut bx = bounds.min.x;
@@ -127,14 +130,15 @@ pub fn calculate_layout_item(
         * Matrix::from_scale(width_mm, height_mm);
 
     LayoutItem {
-        layer_id,
-        layer_name,
         color,
         world_matrix: world,
         normalization_matrix: normalization,
         crop_window: Rect::new(bx, by, bx + width, by + height),
-        group_id,
-        group_name,
+        node_id,
+        node_name,
+        layer_ids,
+        children: Vec::new(),
+        as_group: false,
         geometry,
     }
 }
