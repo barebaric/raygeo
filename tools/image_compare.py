@@ -86,13 +86,3 @@ def visually_similar(
     per_pixel_max = diff.max(axis=-1)
     changed = per_pixel_max > pixel_tolerance
     return bool(changed.mean() < max_changed_fraction)
-
-
-def looks_identical(existing_path: Path, new_bytes: bytes) -> bool:
-    """Byte-level then perceptual comparison.
-
-    Returns True when the existing file should be left untouched.
-    """
-    return bytes_identical(existing_path, new_bytes) or visually_similar(
-        existing_path, new_bytes
-    )
