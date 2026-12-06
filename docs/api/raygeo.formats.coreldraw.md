@@ -172,3 +172,23 @@ fill, so the file opens in CorelDRAW and other vector editors.
 ![A geometry written to a version 12 file and read back](images/formats-coreldraw-write.png)
 
 *A geometry written to a version 12 file and read back*
+
+### `write_layers()`
+
+```python
+write_layers(layers: Sequence[tuple[str, geo.Geometry]]) -> bytes
+```
+
+Write one CorelDRAW layer per named geometry.
+
+The page is the bounding box of everything in millimetres, and the drawings are moved together to
+its bottom-left corner. Each entry becomes its own layer, holding one object drawn with a black
+hairline outline and no fill.
+
+**Raises:** `RuntimeError` — When no layer holds any geometry.
+
+| Parameter    | Type                                 | Description                              |
+| ------------ | ------------------------------------ | ---------------------------------------- |
+| `layers`     | `Sequence[tuple[str, geo.Geometry]]` | `(name, geometry)` pairs, one per layer. |
+| _Returns_    | `bytes`                              | The document's bytes.                    |
+| _Complexity_ |                                      | O(n) where n = number of commands        |

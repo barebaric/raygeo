@@ -76,17 +76,55 @@ const GRAPHIC_STYLE_ID: u32 = 5;
 ///
 /// [`RaygeoError::EmptyGeometry`] when `geometry` holds no command.
 pub fn write(geometry: &Geometry) -> Result<Vec<u8>, RaygeoError> {
-    if geometry.is_empty() {
-        return Err(RaygeoError::EmptyGeometry);
+    write_layers(&[(LAYER, geometry)])
+}
+
+/// Writes one drawing layer per named geometry.
+///
+/// The page is the bounding box of everything, in millimetres (at least
+/// [`MIN_PAGE_MM`] on each edge), and the drawings are moved together so
+/// that the corner sits on the page origin. Each entry becomes its own
+/// layer, holding one object with a black hairline outline and no fill.
+///
+/// # Errors
+///
+/// [`RaygeoError::EmptyGeometry`] when no layer holds a command.
+pub fn write_layers(
+    layers: &[(&str, &Geometry)],
+) -> Result<Vec<u8>, RaygeoError> {
+    let mut bounds: Option<(f64, f64, f64, f64)> = None;
+    for (_, geometry) in layers {
+        if geometry.is_empty() {
+            continue;
+        }
+        let rect = geometry.rect();
+        let (x1, y1, x2, y2) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
+        bounds = Some(match bounds {
+            None => (x1, y1, x2, y2),
+            Some((bx1, by1, bx2, by2)) => {
+                (bx1.min(x1), by1.min(y1), bx2.max(x2), by2.max(y2))
+            }
+        });
     }
-    let rect = geometry.rect();
-    let offset = (rect.min.x, rect.min.y);
-    let width = (rect.max.x - rect.min.x).max(MIN_PAGE_MM);
-    let height = (rect.max.y - rect.min.y).max(MIN_PAGE_MM);
-    let nodes = curve_nodes(geometry.data(), offset);
-    let coords = curve_coords(&nodes);
-    let bounds = (0.0, 0.0, width, height);
-    let document = document(&coords, bounds, width, height);
+    let Some((min_x, min_y, max_x, max_y)) = bounds else {
+        return Err(RaygeoError::EmptyGeometry);
+    };
+    let offset = (min_x, min_y);
+    let width = (max_x - min_x).max(MIN_PAGE_MM);
+    let height = (max_y - min_y).max(MIN_PAGE_MM);
+    let page_bounds = (0.0, 0.0, width, height);
+    // CorelDRAW stores the page's layers front to back, so the list is
+    // reversed here: the caller gives them bottom to top, the order they
+    // are drawn in and the order the reader hands them back.
+    let contents: Vec<(&str, Vec<u8>)> = layers
+        .iter()
+        .rev()
+        .map(|(name, geometry)| {
+            let nodes = curve_nodes(geometry.data(), offset);
+            (*name, curve_coords(&nodes))
+        })
+        .collect();
+    let document = document(&contents, page_bounds, width, height);
     Ok(riff_file(*b"CDRC", &document))
 }
 
@@ -524,7 +562,7 @@ fn compress_riff(tree: Vec<Node>) -> Vec<Node> {
 /// The whole RIFF chunk list: the version and info chunks, the compressed
 /// document tables, the master page, the drawing page and `sumi`.
 fn document(
-    coords: &[u8],
+    layers: &[(&str, Vec<u8>)],
     bounds: (f64, f64, f64, f64),
     width: f64,
     height: f64,
@@ -533,8 +571,13 @@ fn document(
     let content = (left, bottom, right, top);
     let centre = (width / 2.0, height / 2.0);
     let page_box = box_bytes(relative(&content, centre));
-    let objects = object(coords, &page_box, centre);
-    let layer = layer(LAYER, objects);
+    let page_layers: Vec<Node> = layers
+        .iter()
+        .map(|(name, coords)| {
+            let objects = object(coords, &page_box, centre);
+            layer(name, objects)
+        })
+        .collect();
     let doc = vec![
         chunk(b"pfrd", vec![0]),
         chunk(b"mcfg", mcfg_12(width, height)),
@@ -559,8 +602,9 @@ fn document(
         vec![chunk(b"IKEY", empty.clone()), chunk(b"ICMT", empty)],
     ));
     tree.push(list(b"doc ", doc));
-    tree.push(master_page(LAYER));
-    tree.push(page(&page_box, layer));
+    let first_layer = layers.first().map(|(name, _)| *name).unwrap_or(LAYER);
+    tree.push(master_page(first_layer));
+    tree.push(page(&page_box, page_layers));
     let head = compress_riff(tree);
     let mut out = head;
     out.push(chunk(b"sumi", sumi(content, centre)));
@@ -610,20 +654,24 @@ fn master_page(layer_name: &str) -> Node {
 }
 
 /// A drawing page listing the master layers and the drawing's layer.
-fn page(page_box: &[u8], layer: Node) -> Node {
-    let layers = vec![
+fn page(page_box: &[u8], layers: Vec<Node>) -> Node {
+    let mut all = vec![
         master_layer(LAYER_GUIDES, [0x0a, 0, 1, 0x98], "Guides"),
         master_layer(LAYER_DESKTOP, [0x08, 0, 1, 0x98], "Desktop"),
-        layer,
-        master_layer(LAYER_GRID, [0x1a, 1, 1, 0x98], "Document Grid"),
     ];
+    all.extend(layers);
+    all.push(master_layer(
+        LAYER_GRID,
+        [0x1a, 1, 1, 0x98],
+        "Document Grid",
+    ));
     list(
         b"page",
         vec![
             chunk(b"flgs", vec![0, 0, 0, 0x90]),
             chunk(b"bbox", page_box.to_vec()),
             chunk(b"obbx", [page_box, page_box].concat()),
-            list(b"gobj", layers),
+            list(b"gobj", all),
         ],
     )
 }

@@ -4,7 +4,7 @@ use pyo3_stub_gen::derive::{
 };
 
 use crate::formats::coreldraw::detect::{detect_format, CdrFormat};
-use crate::formats::coreldraw::{parse, write, CdrDocument};
+use crate::formats::coreldraw::{parse, write, write_layers, CdrDocument};
 use crate::python::errors::{CdrError, CdrParseError, CdrUnsupportedFormat};
 use crate::python::geo::geometry::Geometry;
 
@@ -197,6 +197,46 @@ fn py_write(geometry: &Geometry) -> PyResult<Vec<u8>> {
 #[gen_stub_pyfunction(
     python = r#"
     import raygeo
+    import raygeo.geo
+    import collections.abc
+
+    def write_layers(
+        layers: collections.abc.Sequence[tuple[str, raygeo.geo.Geometry]],
+    ) -> bytes:
+        """Write one CorelDRAW layer per named geometry.
+
+        The page is the bounding box of everything in millimetres, and the
+        drawings are moved together to its bottom-left corner. Each entry
+        becomes its own layer, holding one object drawn with a black
+        hairline outline and no fill.
+
+        :param layers: ``(name, geometry)`` pairs, one per layer.
+        :returns: The document's bytes.
+        :raises RuntimeError: When no layer holds any geometry.
+        :complexity: O(n) where n = number of commands
+        """
+"#,
+    module = "raygeo.formats.coreldraw"
+)]
+#[pyfunction(name = "write_layers")]
+fn py_write_layers(
+    py: Python<'_>,
+    layers: Vec<(String, Py<Geometry>)>,
+) -> PyResult<Vec<u8>> {
+    let borrowed: Vec<_> = layers
+        .iter()
+        .map(|(name, geometry)| (name.as_str(), geometry.borrow(py)))
+        .collect();
+    let refs: Vec<(&str, &crate::geo::Geometry)> = borrowed
+        .iter()
+        .map(|(name, geometry)| (*name, &geometry.inner))
+        .collect();
+    Ok(write_layers(&refs)?)
+}
+
+#[gen_stub_pyfunction(
+    python = r#"
+    import raygeo
     import raygeo.formats.coreldraw
 
     def parse(data: bytes) -> raygeo.formats.coreldraw.CdrDocument:
@@ -242,6 +282,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     sub.add_function(wrap_pyfunction!(py_detect_format, &sub)?)?;
     sub.add_function(wrap_pyfunction!(py_parse, &sub)?)?;
     sub.add_function(wrap_pyfunction!(py_write, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(py_write_layers, &sub)?)?;
     m.add_submodule(&sub)?;
     let sys_modules = py.import("sys")?.getattr("modules")?;
     sys_modules.set_item("raygeo.formats.coreldraw", &sub)?;

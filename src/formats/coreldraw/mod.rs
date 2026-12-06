@@ -77,6 +77,18 @@ pub fn write(geometry: &Geometry) -> RaygeoResult<Vec<u8>> {
     write::write(geometry)
 }
 
+/// Writes one CorelDRAW layer per named geometry.
+///
+/// The page is the bounding box of everything in millimetres, and the
+/// drawings sit on its bottom-left corner. Each entry becomes its own
+/// layer, holding one object with a black hairline outline and no fill.
+///
+/// Errors are [`RaygeoError::EmptyGeometry`] when no layer holds a
+/// command.
+pub fn write_layers(layers: &[(&str, &Geometry)]) -> RaygeoResult<Vec<u8>> {
+    write::write_layers(layers)
+}
+
 /// Reads a CorelDRAW drawing into the geometry of its first page.
 ///
 /// Errors are [`RaygeoError::CdrUnsupportedFormat`] when the data is not a
