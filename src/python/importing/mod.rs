@@ -6,8 +6,8 @@ use pyo3_stub_gen::derive::{
 use crate::geo::types::Rect;
 use crate::importing::{
     import_pdf as import_pdf_core, ImportManifest, ImportMode, ImportNode,
-    ImportNotice, ImportResult, ImportSpec, LayerGeometry, LayerImportMode,
-    LayerInfo, LayoutItem, ParsedDocument, VectorizedDocument,
+    ImportNotice, ImportNoticeCode, ImportResult, ImportSpec, LayerGeometry,
+    LayerImportMode, LayerInfo, LayoutItem, ParsedDocument, VectorizedDocument,
 };
 use crate::python::geo::geometry::Geometry;
 use crate::python::geo::matrix::Matrix;
@@ -179,6 +179,95 @@ impl From<&PyImportSpec> for ImportSpec {
     }
 }
 
+/// What a warning or error is about.
+///
+/// An embedding application translates a notice by matching on this
+/// value, so the set of possible notices is part of the API rather than
+/// something a caller has to discover by reading strings.
+#[gen_stub_pyclass_enum]
+#[pyclass(
+    module = "raygeo.importing",
+    name = "ImportNoticeCode",
+    eq,
+    hash,
+    frozen,
+    from_py_object
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PyImportNoticeCode {
+    /// Unreadable tokens were skipped in the page content.
+    #[pyo3(name = "CONTENT_DAMAGED")]
+    ContentDamaged,
+    /// The page is too complex; part of it was not read.
+    #[pyo3(name = "PAGE_TOO_COMPLEX")]
+    PageTooComplex,
+    /// A form XObject invokes itself and was skipped.
+    #[pyo3(name = "FORM_RECURSION")]
+    FormRecursion,
+    /// The graphics state is nested too deeply.
+    #[pyo3(name = "GRAPHICS_STATE_DEPTH")]
+    GraphicsStateDepth,
+    /// Dotted lines are not returned.
+    #[pyo3(name = "DOTTED_LINES")]
+    DottedLines,
+    /// Images are not returned.
+    #[pyo3(name = "INLINE_IMAGES")]
+    InlineImages,
+    /// The page has no usable MediaBox.
+    #[pyo3(name = "PAGE_BOX_DEFAULTED")]
+    PageBoxDefaulted,
+    /// A font is not embedded; a system font was used.
+    #[pyo3(name = "FONT_NOT_EMBEDDED")]
+    FontNotEmbedded,
+    /// A font program could not be read.
+    #[pyo3(name = "FONT_UNSUPPORTED")]
+    FontUnsupported,
+    /// Text could not be read at all.
+    #[pyo3(name = "TEXT_UNSUPPORTED")]
+    TextUnsupported,
+    /// Glyphs of an embedded font could not be found.
+    #[pyo3(name = "GLYPH_MISSING")]
+    GlyphMissing,
+    /// The file contains no vector geometry.
+    #[pyo3(name = "NO_VECTOR_GEOMETRY")]
+    NoVectorGeometry,
+    /// The file contains no pages.
+    #[pyo3(name = "NO_PAGES")]
+    NoPages,
+    /// The file is encrypted and cannot be read.
+    #[pyo3(name = "ENCRYPTED")]
+    Encrypted,
+    /// The file could not be read for a reason without a code of its own.
+    #[pyo3(name = "IMPORT_FAILED")]
+    ImportFailed,
+    /// The requested mode is not implemented by the reader.
+    #[pyo3(name = "MODE_UNSUPPORTED")]
+    ModeUnsupported,
+}
+
+impl PyImportNoticeCode {
+    fn from_core(code: ImportNoticeCode) -> Self {
+        match code {
+            ImportNoticeCode::ContentDamaged => Self::ContentDamaged,
+            ImportNoticeCode::PageTooComplex => Self::PageTooComplex,
+            ImportNoticeCode::FormRecursion => Self::FormRecursion,
+            ImportNoticeCode::GraphicsStateDepth => Self::GraphicsStateDepth,
+            ImportNoticeCode::DottedLines => Self::DottedLines,
+            ImportNoticeCode::InlineImages => Self::InlineImages,
+            ImportNoticeCode::PageBoxDefaulted => Self::PageBoxDefaulted,
+            ImportNoticeCode::FontNotEmbedded => Self::FontNotEmbedded,
+            ImportNoticeCode::FontUnsupported => Self::FontUnsupported,
+            ImportNoticeCode::TextUnsupported => Self::TextUnsupported,
+            ImportNoticeCode::GlyphMissing => Self::GlyphMissing,
+            ImportNoticeCode::NoVectorGeometry => Self::NoVectorGeometry,
+            ImportNoticeCode::NoPages => Self::NoPages,
+            ImportNoticeCode::Encrypted => Self::Encrypted,
+            ImportNoticeCode::ImportFailed => Self::ImportFailed,
+            ImportNoticeCode::ModeUnsupported => Self::ModeUnsupported,
+        }
+    }
+}
+
 /// A warning or error raised while importing.
 #[gen_stub_pyclass(module = "raygeo.importing")]
 #[pyclass(
@@ -188,10 +277,10 @@ impl From<&PyImportSpec> for ImportSpec {
 )]
 #[derive(Clone)]
 pub struct PyImportNotice {
-    /// Lower-case identifier of the notice, such as ``"no_pages"``, for
-    /// applications that translate it themselves.
+    /// What the notice is about, for applications that translate it
+    /// themselves.
     #[pyo3(get)]
-    pub code: String,
+    pub code: PyImportNoticeCode,
     /// What the notice refers to, if anything.
     #[pyo3(get)]
     pub detail: Option<String>,
@@ -203,7 +292,7 @@ pub struct PyImportNotice {
 impl From<ImportNotice> for PyImportNotice {
     fn from(notice: ImportNotice) -> Self {
         PyImportNotice {
-            code: notice.code,
+            code: PyImportNoticeCode::from_core(notice.code),
             detail: notice.detail,
             message: notice.message,
         }
@@ -657,6 +746,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     importing_mod.add_class::<PyImportMode>()?;
     importing_mod.add_class::<PyLayerImportMode>()?;
     importing_mod.add_class::<PyImportSpec>()?;
+    importing_mod.add_class::<PyImportNoticeCode>()?;
     importing_mod.add_class::<PyImportNotice>()?;
     importing_mod.add_class::<PyLayerInfo>()?;
     importing_mod.add_class::<PyImportManifest>()?;

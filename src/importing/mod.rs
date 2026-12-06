@@ -88,14 +88,79 @@ pub struct LayerInfo {
     pub feature_count: Option<usize>,
 }
 
+/// What a warning or error is about.
+///
+/// An embedding application translates a notice by matching on this
+/// value, so the set of possible notices is part of the API rather than
+/// something a caller has to discover by reading strings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImportNoticeCode {
+    /// The content stream contained unreadable tokens, which were skipped.
+    ContentDamaged,
+    /// The page exceeded the reader's limits; part of it was not read.
+    PageTooComplex,
+    /// A form XObject invokes itself and was skipped.
+    FormRecursion,
+    /// The graphics state is nested deeper than the reader follows.
+    GraphicsStateDepth,
+    /// Dotted lines, i.e. dashes of zero length, are not returned.
+    DottedLines,
+    /// Images are not returned.
+    InlineImages,
+    /// The page has no usable MediaBox; a default size was assumed.
+    PageBoxDefaulted,
+    /// A font is not embedded; a system font was used.
+    FontNotEmbedded,
+    /// A font program could not be read; a system font was used.
+    FontUnsupported,
+    /// Text could not be read at all.
+    TextUnsupported,
+    /// Glyphs of an embedded font could not be found.
+    GlyphMissing,
+    /// The file contains no vector geometry.
+    NoVectorGeometry,
+    /// The file contains no pages.
+    NoPages,
+    /// The file is encrypted and cannot be read.
+    Encrypted,
+    /// The file could not be read for a reason without a code of its own.
+    ImportFailed,
+    /// The requested mode is not implemented by the reader.
+    ModeUnsupported,
+}
+
+impl ImportNoticeCode {
+    /// A stable, lower-case identifier for logs and stored config.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ImportNoticeCode::ContentDamaged => "content_damaged",
+            ImportNoticeCode::PageTooComplex => "page_too_complex",
+            ImportNoticeCode::FormRecursion => "form_recursion",
+            ImportNoticeCode::GraphicsStateDepth => "graphics_state_depth",
+            ImportNoticeCode::DottedLines => "dotted_lines",
+            ImportNoticeCode::InlineImages => "inline_images",
+            ImportNoticeCode::PageBoxDefaulted => "page_box_defaulted",
+            ImportNoticeCode::FontNotEmbedded => "font_not_embedded",
+            ImportNoticeCode::FontUnsupported => "font_unsupported",
+            ImportNoticeCode::TextUnsupported => "text_unsupported",
+            ImportNoticeCode::GlyphMissing => "glyph_missing",
+            ImportNoticeCode::NoVectorGeometry => "no_vector_geometry",
+            ImportNoticeCode::NoPages => "no_pages",
+            ImportNoticeCode::Encrypted => "encrypted",
+            ImportNoticeCode::ImportFailed => "import_failed",
+            ImportNoticeCode::ModeUnsupported => "mode_unsupported",
+        }
+    }
+}
+
 /// A warning or error raised while importing.
 ///
-/// Applications that translate notices themselves key them by `code` and
+/// Applications that translate notices themselves match on `code` and
 /// interpolate `detail`; `message` is the complete English sentence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportNotice {
-    /// Lower-case identifier of the notice, such as `"no_pages"`.
-    pub code: String,
+    /// What the notice is about.
+    pub code: ImportNoticeCode,
     /// What the notice refers to, such as a font name.
     pub detail: Option<String>,
     /// The notice as an English sentence.
@@ -103,21 +168,21 @@ pub struct ImportNotice {
 }
 
 impl ImportNotice {
-    pub fn new(code: &str, message: impl Into<String>) -> Self {
+    pub fn new(code: ImportNoticeCode, message: impl Into<String>) -> Self {
         ImportNotice {
-            code: code.to_string(),
+            code,
             detail: None,
             message: message.into(),
         }
     }
 
     pub fn with_detail(
-        code: &str,
+        code: ImportNoticeCode,
         detail: impl Into<String>,
         message: impl Into<String>,
     ) -> Self {
         ImportNotice {
-            code: code.to_string(),
+            code,
             detail: Some(detail.into()),
             message: message.into(),
         }
@@ -288,7 +353,7 @@ pub struct ImportResult {
 
 impl ImportResult {
     /// A result that failed before any geometry was read.
-    pub fn failure(code: &str, message: impl Into<String>) -> Self {
+    pub fn failure(code: ImportNoticeCode, message: impl Into<String>) -> Self {
         ImportResult {
             manifest: ImportManifest::default(),
             parsed: None,
