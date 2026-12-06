@@ -89,6 +89,22 @@ class SvgShape:
         r"""
         The shape's geometry, in the document's own units.
         """
+    @property
+    def fill_color(self) -> typing.Optional[builtins.str]:
+        r"""
+        The color of the shape's fill, as lowercase ``#rrggbb``, or
+        ``None`` when it is absent or ``none``.
+        """
+    @property
+    def stroke_color(self) -> typing.Optional[builtins.str]:
+        r"""
+        The color of the shape's stroke, as lowercase ``#rrggbb``, or
+        ``None`` when it is absent or ``none``.
+        
+        Fill and stroke are reported apart because a path can be painted
+        with two colors, and a color-keyed import makes each of them its
+        own layer.
+        """
 
 @typing.final
 class GroupKey(enum.Enum):

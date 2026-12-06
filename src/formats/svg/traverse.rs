@@ -542,6 +542,12 @@ impl GroupWalk {
         layer_key: &str,
         buckets: &mut ShapeBuckets,
     ) {
+        // Fill and stroke travel on the shape itself, so a caller can
+        // group by color without reading the document a second time:
+        // reading it again would give the shapes in bucket order, and
+        // the order a document draws in is its content.
+        let fill_color = paint_color_key(resolve_paint(node, "fill"));
+        let stroke_color = paint_color_key(resolve_paint(node, "stroke"));
         let keys: Vec<String> = match self.key {
             GroupKey::TopLevelGroup => vec![layer_key.to_string()],
             GroupKey::Color => bucket_keys_for(node, self.color_attr),
@@ -563,6 +569,8 @@ impl GroupWalk {
             id: id.clone(),
             label: shape_label(node, &id),
             geometry: merged,
+            fill_color,
+            stroke_color,
         };
         for key in keys {
             buckets.entry(key).or_default().push(shape.clone());

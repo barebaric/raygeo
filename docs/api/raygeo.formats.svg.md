@@ -66,6 +66,14 @@ The group's Inkscape label, else its `id`.
 
 One shape of an SVG document: the leaf of the group tree.
 
+### `fill_color`
+
+```python
+fill_color: Optional[str]
+```
+
+The color of the shape's fill, as lowercase `#rrggbb`, or `None` when it is absent or `none`.
+
 ### `geometry`
 
 ```python
@@ -89,6 +97,17 @@ label: str
 ```
 
 The Inkscape label, else the `id`.
+
+### `stroke_color`
+
+```python
+stroke_color: Optional[str]
+```
+
+The color of the shape's stroke, as lowercase `#rrggbb`, or `None` when it is absent or `none`.
+
+Fill and stroke are reported apart because a path can be painted with two colors, and a color-keyed
+import makes each of them its own layer.
 
 ## Functions
 

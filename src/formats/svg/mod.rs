@@ -380,6 +380,18 @@ pub struct SvgShape {
     pub label: String,
     /// The shape's geometry, in the document's own units.
     pub geometry: Geometry,
+    /// The color of the shape's fill, as lowercase `#rrggbb`, or `None`
+    /// when it is absent or `none`.
+    pub fill_color: Option<String>,
+    /// The color of the shape's stroke, as lowercase `#rrggbb`, or
+    /// `None` when it is absent or `none`.
+    ///
+    /// Fill and stroke are reported apart because a path can be painted
+    /// with two colors, and a color-keyed import makes each of them its
+    /// own layer. Which of the two a layer is built from is the caller's
+    /// choice, so the shape states both rather than a mode-dependent
+    /// list of keys.
+    pub stroke_color: Option<String>,
 }
 
 /// One `<g>` element of an SVG document.
