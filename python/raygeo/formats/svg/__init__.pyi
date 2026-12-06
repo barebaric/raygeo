@@ -55,11 +55,12 @@ class SvgGroup:
         The group's Inkscape label, else its ``id``.
         """
     @property
-    def buckets(self) -> builtins.list[tuple[builtins.str, geo.Geometry]]:
+    def buckets(self) -> builtins.list[tuple[builtins.str, builtins.list[geo.Geometry]]]:
         r"""
         The shapes directly inside the group, outside every child group,
-        as ``(layer_key, geometry)`` pairs in key order. A key appears
-        only when it has geometry.
+        as ``(layer_key, [geometry, ...])`` pairs in key order. Each entry
+        is one shape, so a caller can make each one its own object. A key
+        appears only when it has shapes.
         """
     @property
     def children(self) -> builtins.list[SvgGroup]:

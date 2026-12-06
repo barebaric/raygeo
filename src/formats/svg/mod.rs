@@ -375,16 +375,17 @@ pub struct SvgGroup {
     /// The Inkscape label, else the `id`.
     pub label: String,
     /// The shapes directly inside the group, outside every child group,
-    /// grouped by layer key and sorted by key. A key appears only when
-    /// it has geometry.
-    pub buckets: Vec<(String, Geometry)>,
+    /// grouped by layer key and sorted by key. Each entry is one shape,
+    /// so a caller can make each one its own object; a key appears only
+    /// when it has shapes.
+    pub buckets: Vec<(String, Vec<Geometry>)>,
     /// The groups directly inside it, in document order.
     pub children: Vec<SvgGroup>,
 }
 
 /// The shapes outside every `<g>`, and the groups directly inside the
 /// document root, in document order.
-pub type GroupTreeOutput = (Vec<(String, Geometry)>, Vec<SvgGroup>);
+pub type GroupTreeOutput = (Vec<(String, Vec<Geometry>)>, Vec<SvgGroup>);
 
 /// Extracts the group structure of an SVG document.
 ///
