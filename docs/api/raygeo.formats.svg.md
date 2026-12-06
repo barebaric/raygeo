@@ -31,11 +31,12 @@ One `<g>` element of an SVG document.
 ### `buckets`
 
 ```python
-buckets: list[tuple[str, geo.Geometry]]
+buckets: list[tuple[str, list[geo.Geometry]]]
 ```
 
-The shapes directly inside the group, outside every child group, as `(layer_key, geometry)` pairs in
-key order. A key appears only when it has geometry.
+The shapes directly inside the group, outside every child group, as `(layer_key, [geometry, ...])`
+pairs in key order. Each entry is one shape, so a caller can make each one its own object. A key
+appears only when it has shapes.
 
 ### `children`
 

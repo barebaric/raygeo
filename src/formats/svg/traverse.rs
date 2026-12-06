@@ -305,15 +305,20 @@ fn add_to_bucket(
 
 // ── Group tree extraction ─────────────────────────────────────────
 
-/// Geometry collected per layer key.
-type ShapeBuckets = BTreeMap<String, Geometry>;
+/// The shapes collected per layer key, each one kept separate.
+///
+/// A group's list holds one entry per shape drawn directly inside it, so
+/// a caller can turn each shape into its own object instead of one
+/// merged picture for the whole group.
+type ShapeBuckets = BTreeMap<String, Vec<Geometry>>;
 
 /// Walks the SVG tree keeping the group structure it finds.
 ///
-/// Every `<g>` becomes one group holding the shapes directly inside it.
-/// A group without shapes and without groups of its own is left out. The
-/// definition a `<use>` references is not part of that structure, so its
-/// shapes belong to the group holding the `<use>`.
+/// Every `<g>` becomes one group holding the shapes directly inside it,
+/// including a group that draws nothing: the file states it, so the
+/// structure reports it. The definition a `<use>` references is not part
+/// of that structure, so its shapes belong to the group holding the
+/// `<use>`.
 struct GroupWalk {
     key: GroupKey,
     color_attr: ColorAttr,
@@ -331,7 +336,7 @@ pub(crate) fn traverse_group_tree(
     color_attr: ColorAttr,
     scale_x: f64,
     scale_y: f64,
-) -> (Vec<(String, Geometry)>, Vec<SvgGroup>) {
+) -> (Vec<(String, Vec<Geometry>)>, Vec<SvgGroup>) {
     let mut walk = GroupWalk {
         key,
         color_attr,
@@ -355,10 +360,17 @@ pub(crate) fn traverse_group_tree(
 
 /// The buckets of a group or of the document root, without the keys that
 /// collected nothing.
-fn finish_buckets(buckets: ShapeBuckets) -> Vec<(String, Geometry)> {
+fn finish_buckets(buckets: ShapeBuckets) -> Vec<(String, Vec<Geometry>)> {
     buckets
         .into_iter()
-        .filter(|(_, geometry)| !geometry.is_empty())
+        .map(|(key, geometries)| {
+            let kept: Vec<Geometry> = geometries
+                .into_iter()
+                .filter(|geometry| !geometry.is_empty())
+                .collect();
+            (key, kept)
+        })
+        .filter(|(_, geometries)| !geometries.is_empty())
         .collect()
 }
 
@@ -409,9 +421,7 @@ impl GroupWalk {
                     layer_key
                 };
                 let group = self.group(child, id, combined, key);
-                if !group.buckets.is_empty() || !group.children.is_empty() {
-                    children.push(group);
-                }
+                children.push(group);
             } else if tag == "use" {
                 self.expand_use(child, combined, layer_key, buckets);
             } else if is_shape(tag) {
@@ -534,11 +544,12 @@ impl GroupWalk {
         else {
             return;
         };
+        let mut shape = Geometry::new();
+        for geometry in &geometries {
+            shape.extend(geometry);
+        }
         for key in keys {
-            let entry = buckets.entry(key).or_default();
-            for geometry in &geometries {
-                entry.extend(geometry);
-            }
+            buckets.entry(key).or_default().push(shape.clone());
         }
     }
 }

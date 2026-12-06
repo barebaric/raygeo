@@ -251,7 +251,7 @@ class TestSvgUseAndDefs:
             'xmlns:other="urn:other">'
             '<defs><path id="plain" d="M 0 0 L 10 0 L 10 10 Z"/>'
             '<path id="legacy" d="M 20 0 L 40 0 L 40 20 Z"/></defs>'
-            f'<use {attrs}/></svg>'
+            f"<use {attrs}/></svg>"
         )
         assert [
             geo.rect() for geo in svg_string_to_geometries(svg)
@@ -1196,6 +1196,20 @@ class TestSvgStringToGroupTree:
             f"{body}</svg>"
         )
 
+    @staticmethod
+    def _merged(geometries):
+        """The geometry of a bucket's shapes, merged.
+
+        A bucket holds one entry per shape, so a test that asks where a
+        group's content sits has to join them first.
+        """
+        from raygeo.geo import Geometry
+
+        merged = Geometry()
+        for geometry in geometries:
+            merged.extend(geometry)
+        return merged
+
     @classmethod
     def _tree(cls, body, **kwargs):
         return svg_string_to_group_tree(cls._svg(body), **kwargs)
@@ -1204,7 +1218,12 @@ class TestSvgStringToGroupTree:
         standalone, groups = self._tree('<path d="M 0 0 L 10 10"/>')
 
         assert [key for key, _ in standalone] == [""]
-        assert standalone[0][1].rect() == (0.0, 0.0, 10.0, 10.0)
+        assert self._merged(standalone[0][1]).rect() == (
+            0.0,
+            0.0,
+            10.0,
+            10.0,
+        )
         assert groups == []
 
     def test_empty_document(self):
@@ -1227,7 +1246,7 @@ class TestSvgStringToGroupTree:
         assert inner.children == []
         assert outer.buckets == []
         assert middle.buckets == []
-        assert inner.buckets[0][1].rect() == (0.0, 0.0, 5.0, 5.0)
+        assert self._merged(inner.buckets[0][1]).rect() == (0.0, 0.0, 5.0, 5.0)
 
     def test_group_holds_only_the_shapes_directly_inside(self):
         _, groups = self._tree(
@@ -1241,8 +1260,13 @@ class TestSvgStringToGroupTree:
 
         outer, inner = groups[0], groups[0].children[0]
 
-        assert outer.buckets[0][1].rect() == (0.0, 0.0, 5.0, 5.0)
-        assert inner.buckets[0][1].rect() == (20.0, 20.0, 25.0, 25.0)
+        assert self._merged(outer.buckets[0][1]).rect() == (0.0, 0.0, 5.0, 5.0)
+        assert self._merged(inner.buckets[0][1]).rect() == (
+            20.0,
+            20.0,
+            25.0,
+            25.0,
+        )
 
     def test_transforms_compose_through_nesting(self):
         _, groups = self._tree(
@@ -1255,7 +1279,12 @@ class TestSvgStringToGroupTree:
 
         inner = groups[0].children[0]
 
-        assert inner.buckets[0][1].rect() == (11.0, 22.0, 16.0, 27.0)
+        assert self._merged(inner.buckets[0][1]).rect() == (
+            11.0,
+            22.0,
+            16.0,
+            27.0,
+        )
 
     def test_layer_key_reaches_every_depth(self):
         standalone, groups = self._tree(
@@ -1349,13 +1378,15 @@ class TestSvgStringToGroupTree:
 
         assert groups[0].label == "g123"
 
-    def test_group_without_content_is_left_out(self):
+    def test_group_without_content_is_kept(self):
+        """The file states the group, so the structure reports it."""
         _, groups = self._tree(
             '<g id="outer"><g id="empty"/></g>'
             '<g id="kept"><rect x="0" y="0" width="5" height="5"/></g>'
         )
 
-        assert [group.id for group in groups] == ["kept"]
+        assert [group.id for group in groups] == ["outer", "kept"]
+        assert [child.id for child in groups[0].children] == ["empty"]
 
     def test_hidden_group_is_left_out(self):
         _, groups = self._tree(
@@ -1366,7 +1397,12 @@ class TestSvgStringToGroupTree:
         )
 
         assert [group.id for group in groups] == ["visible"]
-        assert groups[0].buckets[0][1].rect() == (0.0, 0.0, 5.0, 5.0)
+        assert self._merged(groups[0].buckets[0][1]).rect() == (
+            0.0,
+            0.0,
+            5.0,
+            5.0,
+        )
 
     def test_use_joins_the_group_holding_it(self):
         _, groups = self._tree(
@@ -1380,7 +1416,12 @@ class TestSvgStringToGroupTree:
 
         assert [group.id for group in groups] == ["holder"]
         assert [key for key, _ in holder.buckets] == ["holder"]
-        assert holder.buckets[0][1].rect() == (10.0, 20.0, 15.0, 25.0)
+        assert self._merged(holder.buckets[0][1]).rect() == (
+            10.0,
+            20.0,
+            15.0,
+            25.0,
+        )
         assert holder.children == []
 
     def test_container_that_is_no_group_is_transparent(self):
@@ -1391,7 +1432,7 @@ class TestSvgStringToGroupTree:
         outer = groups[0]
 
         assert outer.children == []
-        assert outer.buckets[0][1].rect() == (0.0, 0.0, 5.0, 5.0)
+        assert self._merged(outer.buckets[0][1]).rect() == (0.0, 0.0, 5.0, 5.0)
 
     def test_scale_applied_like_the_flat_reader(self):
         body = '<g id="scaled"><rect x="0" y="0" width="5" height="5"/></g>'
@@ -1400,7 +1441,7 @@ class TestSvgStringToGroupTree:
         flat = svg_string_to_geometries(self._svg(body), 2.0, 5.0)
 
         assert flat[0].rect() != (0.0, 0.0, 5.0, 5.0)
-        assert groups[0].buckets[0][1].rect() == flat[0].rect()
+        assert self._merged(groups[0].buckets[0][1]).rect() == flat[0].rect()
 
     def test_color_key_buckets_by_color(self):
         standalone, groups = self._tree(
@@ -1419,8 +1460,18 @@ class TestSvgStringToGroupTree:
         assert [key for key, _ in standalone] == ["#ff0000"]
         assert groups[0].buckets == []
         assert [key for key, _ in part.buckets] == ["#00ff00", "#ff0000"]
-        assert part.buckets[0][1].rect() == (10.0, 0.0, 15.0, 5.0)
-        assert part.buckets[1][1].rect() == (20.0, 0.0, 25.0, 5.0)
+        assert self._merged(part.buckets[0][1]).rect() == (
+            10.0,
+            0.0,
+            15.0,
+            5.0,
+        )
+        assert self._merged(part.buckets[1][1]).rect() == (
+            20.0,
+            0.0,
+            25.0,
+            5.0,
+        )
 
     def test_color_key_any_puts_a_two_color_shape_in_two_buckets(self):
         _, groups = self._tree(
@@ -1435,7 +1486,9 @@ class TestSvgStringToGroupTree:
         part = groups[0]
 
         assert [key for key, _ in part.buckets] == ["#0000ff", "#ff0000"]
-        assert [geo.rect() for _, geo in part.buckets] == [
+        assert [
+            self._merged(geometries).rect() for _, geometries in part.buckets
+        ] == [
             (0.0, 0.0, 5.0, 5.0),
             (0.0, 0.0, 5.0, 5.0),
         ]

@@ -466,10 +466,11 @@ pub struct PySvgGroup {
     #[pyo3(get)]
     pub label: String,
     /// The shapes directly inside the group, outside every child group,
-    /// as ``(layer_key, geometry)`` pairs in key order. A key appears
-    /// only when it has geometry.
+    /// as ``(layer_key, [geometry, ...])`` pairs in key order. Each entry
+    /// is one shape, so a caller can make each one its own object. A key
+    /// appears only when it has shapes.
     #[pyo3(get)]
-    pub buckets: Vec<(String, Geometry)>,
+    pub buckets: Vec<(String, Vec<Geometry>)>,
     /// The groups directly inside it, in document order.
     #[pyo3(get)]
     pub children: Vec<PySvgGroup>,
@@ -483,7 +484,13 @@ impl PySvgGroup {
             buckets: group
                 .buckets
                 .into_iter()
-                .map(|(key, geo)| (key, Geometry { inner: geo }))
+                .map(|(key, geometries)| {
+                    let shapes = geometries
+                        .into_iter()
+                        .map(|geo| Geometry { inner: geo })
+                        .collect();
+                    (key, shapes)
+                })
                 .collect(),
             children: group
                 .children
@@ -496,7 +503,7 @@ impl PySvgGroup {
 
 /// The shapes outside every ``<g>`` and the groups directly inside the
 /// document root, in document order.
-type PyGroupTree = (Vec<(String, Geometry)>, Vec<PySvgGroup>);
+type PyGroupTree = (Vec<(String, Vec<Geometry>)>, Vec<PySvgGroup>);
 
 #[gen_stub_pyfunction(
     python = r#"
@@ -559,7 +566,13 @@ fn py_svg_string_to_group_tree(
     )?;
     Ok((
         root.into_iter()
-            .map(|(k, g)| (k, Geometry { inner: g }))
+            .map(|(key, geometries)| {
+                let shapes = geometries
+                    .into_iter()
+                    .map(|geo| Geometry { inner: geo })
+                    .collect();
+                (key, shapes)
+            })
             .collect(),
         groups.into_iter().map(PySvgGroup::from_core).collect(),
     ))
