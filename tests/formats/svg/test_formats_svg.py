@@ -251,7 +251,7 @@ class TestSvgUseAndDefs:
             'xmlns:other="urn:other">'
             '<defs><path id="plain" d="M 0 0 L 10 0 L 10 10 Z"/>'
             '<path id="legacy" d="M 20 0 L 40 0 L 40 20 Z"/></defs>'
-            f'<use {attrs}/></svg>'
+            f"<use {attrs}/></svg>"
         )
         assert [
             geo.rect() for geo in svg_string_to_geometries(svg)
@@ -1261,7 +1261,12 @@ class TestSvgStringToGroupTree:
         outer, inner = groups[0], groups[0].children[0]
 
         assert self._merged(outer.buckets[0][1]).rect() == (0.0, 0.0, 5.0, 5.0)
-        assert self._merged(inner.buckets[0][1]).rect() == (20.0, 20.0, 25.0, 25.0)
+        assert self._merged(inner.buckets[0][1]).rect() == (
+            20.0,
+            20.0,
+            25.0,
+            25.0,
+        )
 
     def test_transforms_compose_through_nesting(self):
         _, groups = self._tree(
@@ -1274,7 +1279,12 @@ class TestSvgStringToGroupTree:
 
         inner = groups[0].children[0]
 
-        assert self._merged(inner.buckets[0][1]).rect() == (11.0, 22.0, 16.0, 27.0)
+        assert self._merged(inner.buckets[0][1]).rect() == (
+            11.0,
+            22.0,
+            16.0,
+            27.0,
+        )
 
     def test_layer_key_reaches_every_depth(self):
         standalone, groups = self._tree(
@@ -1387,7 +1397,12 @@ class TestSvgStringToGroupTree:
         )
 
         assert [group.id for group in groups] == ["visible"]
-        assert self._merged(groups[0].buckets[0][1]).rect() == (0.0, 0.0, 5.0, 5.0)
+        assert self._merged(groups[0].buckets[0][1]).rect() == (
+            0.0,
+            0.0,
+            5.0,
+            5.0,
+        )
 
     def test_use_joins_the_group_holding_it(self):
         _, groups = self._tree(
@@ -1401,7 +1416,12 @@ class TestSvgStringToGroupTree:
 
         assert [group.id for group in groups] == ["holder"]
         assert [key for key, _ in holder.buckets] == ["holder"]
-        assert self._merged(holder.buckets[0][1]).rect() == (10.0, 20.0, 15.0, 25.0)
+        assert self._merged(holder.buckets[0][1]).rect() == (
+            10.0,
+            20.0,
+            15.0,
+            25.0,
+        )
         assert holder.children == []
 
     def test_container_that_is_no_group_is_transparent(self):
@@ -1440,7 +1460,12 @@ class TestSvgStringToGroupTree:
         assert [key for key, _ in standalone] == ["#ff0000"]
         assert groups[0].buckets == []
         assert [key for key, _ in part.buckets] == ["#00ff00", "#ff0000"]
-        assert self._merged(part.buckets[0][1]).rect() == (10.0, 0.0, 15.0, 5.0)
+        assert self._merged(part.buckets[0][1]).rect() == (
+            10.0,
+            0.0,
+            15.0,
+            5.0,
+        )
         assert self._merged(part.buckets[1][1]).rect() == (
             20.0,
             0.0,
@@ -1462,8 +1487,7 @@ class TestSvgStringToGroupTree:
 
         assert [key for key, _ in part.buckets] == ["#0000ff", "#ff0000"]
         assert [
-            self._merged(geometries).rect()
-            for _, geometries in part.buckets
+            self._merged(geometries).rect() for _, geometries in part.buckets
         ] == [
             (0.0, 0.0, 5.0, 5.0),
             (0.0, 0.0, 5.0, 5.0),

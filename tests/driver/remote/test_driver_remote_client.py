@@ -391,7 +391,6 @@ async def test_tls_token_roundtrip():
             pass
 
 
-
 async def test_job_finished_before_run_acknowledgement():
     events = EventRecorder()
 
