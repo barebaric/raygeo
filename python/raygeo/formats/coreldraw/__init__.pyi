@@ -28,6 +28,7 @@ __all__ = [
     "detect_format",
     "parse",
     "write",
+    "write_layers",
 ]
 
 @typing.final
@@ -146,6 +147,21 @@ def write(geometry: raygeo.geo.Geometry) -> bytes:
     :param geometry: The geometry to write, in millimetres.
     :returns: The document's bytes.
     :raises RuntimeError: When the geometry is empty.
+    :complexity: O(n) where n = number of commands
+    """
+
+def write_layers(layers: Sequence[tuple[str, raygeo.geo.Geometry]]) -> bytes:
+    r"""
+    Write one CorelDRAW layer per named geometry.
+    
+    The page is the bounding box of everything in millimetres, and the
+    drawings are moved together to its bottom-left corner. Each entry
+    becomes its own layer, holding one object drawn with a black
+    hairline outline and no fill.
+    
+    :param layers: ``(name, geometry)`` pairs, one per layer.
+    :returns: The document's bytes.
+    :raises RuntimeError: When no layer holds any geometry.
     :complexity: O(n) where n = number of commands
     """
 
