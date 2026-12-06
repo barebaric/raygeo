@@ -23,6 +23,7 @@ from . import transform
 __all__ = [
     "GroupKey",
     "SvgGroup",
+    "SvgShape",
     "color",
     "filter_svg_by_color",
     "geometry_to_svg_path",
@@ -55,17 +56,38 @@ class SvgGroup:
         The group's Inkscape label, else its ``id``.
         """
     @property
-    def buckets(self) -> builtins.list[tuple[builtins.str, builtins.list[geo.Geometry]]]:
+    def buckets(self) -> builtins.list[tuple[builtins.str, builtins.list[SvgShape]]]:
         r"""
         The shapes directly inside the group, outside every child group,
-        as ``(layer_key, [geometry, ...])`` pairs in key order. Each entry
-        is one shape, so a caller can make each one its own object. A key
+        as ``(layer_key, [shape, ...])`` pairs in key order. Each entry is
+        one shape, so a caller can make each one its own object. A key
         appears only when it has shapes.
         """
     @property
     def children(self) -> builtins.list[SvgGroup]:
         r"""
         The groups directly inside it, in document order.
+        """
+
+@typing.final
+class SvgShape:
+    r"""
+    One shape of an SVG document: the leaf of the group tree.
+    """
+    @property
+    def id(self) -> builtins.str:
+        r"""
+        The ``id`` attribute, or an empty string when there is none.
+        """
+    @property
+    def label(self) -> builtins.str:
+        r"""
+        The Inkscape label, else the ``id``.
+        """
+    @property
+    def geometry(self) -> geo.Geometry:
+        r"""
+        The shape's geometry, in the document's own units.
         """
 
 @typing.final

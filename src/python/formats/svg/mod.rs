@@ -10,7 +10,7 @@ use crate::formats::svg::{
     svg_string_to_geometries, svg_string_to_geometries_by_color,
     svg_string_to_geometries_by_layer, svg_string_to_geometry,
     svg_string_to_geometry_by_color, svg_string_to_geometry_by_layer,
-    svg_string_to_group_tree, GroupKey, SvgGroup,
+    svg_string_to_group_tree, GroupKey, SvgGroup, SvgShape,
 };
 use crate::geo::matrix::Matrix;
 use crate::python::formats::svg::color::PyColorAttr;
@@ -450,6 +450,38 @@ impl PyGroupKey {
     }
 }
 
+/// One shape of an SVG document: the leaf of the group tree.
+#[gen_stub_pyclass(module = "raygeo.formats.svg")]
+#[pyclass(
+    name = "SvgShape",
+    skip_from_py_object,
+    module = "raygeo.formats.svg"
+)]
+#[derive(Clone)]
+pub struct PySvgShape {
+    /// The ``id`` attribute, or an empty string when there is none.
+    #[pyo3(get)]
+    pub id: String,
+    /// The Inkscape label, else the ``id``.
+    #[pyo3(get)]
+    pub label: String,
+    /// The shape's geometry, in the document's own units.
+    #[pyo3(get)]
+    pub geometry: Geometry,
+}
+
+impl PySvgShape {
+    fn from_core(shape: SvgShape) -> Self {
+        PySvgShape {
+            id: shape.id,
+            label: shape.label,
+            geometry: Geometry {
+                inner: shape.geometry,
+            },
+        }
+    }
+}
+
 /// One ``<g>`` element of an SVG document.
 #[gen_stub_pyclass(module = "raygeo.formats.svg")]
 #[pyclass(
@@ -466,11 +498,11 @@ pub struct PySvgGroup {
     #[pyo3(get)]
     pub label: String,
     /// The shapes directly inside the group, outside every child group,
-    /// as ``(layer_key, [geometry, ...])`` pairs in key order. Each entry
-    /// is one shape, so a caller can make each one its own object. A key
+    /// as ``(layer_key, [shape, ...])`` pairs in key order. Each entry is
+    /// one shape, so a caller can make each one its own object. A key
     /// appears only when it has shapes.
     #[pyo3(get)]
-    pub buckets: Vec<(String, Vec<Geometry>)>,
+    pub buckets: Vec<(String, Vec<PySvgShape>)>,
     /// The groups directly inside it, in document order.
     #[pyo3(get)]
     pub children: Vec<PySvgGroup>,
@@ -484,11 +516,9 @@ impl PySvgGroup {
             buckets: group
                 .buckets
                 .into_iter()
-                .map(|(key, geometries)| {
-                    let shapes = geometries
-                        .into_iter()
-                        .map(|geo| Geometry { inner: geo })
-                        .collect();
+                .map(|(key, shapes)| {
+                    let shapes =
+                        shapes.into_iter().map(PySvgShape::from_core).collect();
                     (key, shapes)
                 })
                 .collect(),
@@ -503,7 +533,7 @@ impl PySvgGroup {
 
 /// The shapes outside every ``<g>`` and the groups directly inside the
 /// document root, in document order.
-type PyGroupTree = (Vec<(String, Vec<Geometry>)>, Vec<PySvgGroup>);
+type PyGroupTree = (Vec<(String, Vec<PySvgShape>)>, Vec<PySvgGroup>);
 
 #[gen_stub_pyfunction(
     python = r#"
@@ -566,11 +596,9 @@ fn py_svg_string_to_group_tree(
     )?;
     Ok((
         root.into_iter()
-            .map(|(key, geometries)| {
-                let shapes = geometries
-                    .into_iter()
-                    .map(|geo| Geometry { inner: geo })
-                    .collect();
+            .map(|(key, shapes)| {
+                let shapes =
+                    shapes.into_iter().map(PySvgShape::from_core).collect();
                 (key, shapes)
             })
             .collect(),
@@ -585,6 +613,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     svg_mod.add_class::<PyGroupKey>()?;
     svg_mod.add_class::<PySvgGroup>()?;
+    svg_mod.add_class::<PySvgShape>()?;
 
     svg_mod.add_function(wrap_pyfunction!(
         py_svg_string_to_geometries,
