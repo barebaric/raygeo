@@ -31,10 +31,10 @@ One `<g>` element of an SVG document.
 ### `buckets`
 
 ```python
-buckets: list[tuple[str, list[geo.Geometry]]]
+buckets: list[tuple[str, list[SvgShape]]]
 ```
 
-The shapes directly inside the group, outside every child group, as `(layer_key, [geometry, ...])`
+The shapes directly inside the group, outside every child group, as `(layer_key, [shape, ...])`
 pairs in key order. Each entry is one shape, so a caller can make each one its own object. A key
 appears only when it has shapes.
 
@@ -61,6 +61,34 @@ label: str
 ```
 
 The group's Inkscape label, else its `id`.
+
+## SvgShape
+
+One shape of an SVG document: the leaf of the group tree.
+
+### `geometry`
+
+```python
+geometry: geo.Geometry
+```
+
+The shape's geometry, in the document's own units.
+
+### `id`
+
+```python
+id: str
+```
+
+The `id` attribute, or an empty string when there is none.
+
+### `label`
+
+```python
+label: str
+```
+
+The Inkscape label, else the `id`.
 
 ## Functions
 

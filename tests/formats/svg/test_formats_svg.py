@@ -1197,7 +1197,7 @@ class TestSvgStringToGroupTree:
         )
 
     @staticmethod
-    def _merged(geometries):
+    def _merged(shapes):
         """The geometry of a bucket's shapes, merged.
 
         A bucket holds one entry per shape, so a test that asks where a
@@ -1206,8 +1206,8 @@ class TestSvgStringToGroupTree:
         from raygeo.geo import Geometry
 
         merged = Geometry()
-        for geometry in geometries:
-            merged.extend(geometry)
+        for shape in shapes:
+            merged.extend(shape.geometry)
         return merged
 
     @classmethod
@@ -1823,3 +1823,40 @@ def test_undefined_entity_reference_still_fails():
     svg = '<svg xmlns="http://www.w3.org/2000/svg">&undefined;</svg>'
     with pytest.raises(ValueError):
         svg_string_to_geometries_by_layer(svg, 1.0, 1.0)
+
+
+class TestSvgShapeIdentity:
+    """A shape carries the identity the file gives it."""
+
+    def _tree(self, body):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" '
+            'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">'
+            f"{body}</svg>"
+        )
+        return svg_string_to_group_tree(svg)
+
+    def test_a_shape_keeps_its_id(self):
+        _, groups = self._tree(
+            '<g id="grp"><path id="path-a" d="M 0 0 L 10 0 L 10 10 Z"/></g>'
+        )
+        (shape,) = groups[0].buckets[0][1]
+        assert shape.id == "path-a"
+
+    def test_a_shape_uses_its_label_when_it_has_one(self):
+        _, groups = self._tree(
+            '<g id="grp">'
+            '<path id="path-a" inkscape:label="Left wing" '
+            'd="M 0 0 L 10 0 L 10 10 Z"/>'
+            "</g>"
+        )
+        (shape,) = groups[0].buckets[0][1]
+        assert shape.label == "Left wing"
+
+    def test_a_shape_without_an_id_comes_back_unnamed(self):
+        _, groups = self._tree(
+            '<g id="grp"><path d="M 0 0 L 10 0 L 10 10 Z"/></g>'
+        )
+        (shape,) = groups[0].buckets[0][1]
+        assert shape.id == ""
+        assert shape.label == ""
