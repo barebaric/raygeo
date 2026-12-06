@@ -490,7 +490,7 @@ impl From<ImportNode> for PyImportNode {
     }
 }
 
-/// One item to turn into a workpiece.
+/// One item to turn into a workpiece, or into a group of them.
 #[gen_stub_pyclass(module = "raygeo.importing")]
 #[pyclass(
     name = "LayoutItem",
