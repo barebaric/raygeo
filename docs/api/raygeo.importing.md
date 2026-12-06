@@ -82,6 +82,45 @@ How a source is turned into vectors.
 - `PASSTHROUGH` — Use the geometry stored in the file.
 - `TRACE` — Trace a raster representation of the file.
 
+## ImportNode
+
+One node of a vectorized document's tree.
+
+A shape is a leaf; a group holds the nodes inside it. The nesting is the file's own, so nothing
+downstream rebuilds it from ids.
+
+### `children`
+
+```python
+children: list[ImportNode]
+```
+
+The nodes inside this one, for a group.
+
+### `geometry`
+
+```python
+geometry: Optional[geo.Geometry]
+```
+
+The shape's geometry in native coordinates, for a shape.
+
+### `name`
+
+```python
+name: Optional[str]
+```
+
+Display name, for a group.
+
+### `node_id`
+
+```python
+node_id: str
+```
+
+The node's identifier in the file.
+
 ## ImportNotice
 
 A warning or error raised while importing.
@@ -323,7 +362,23 @@ The layer's display name.
 
 ## LayoutItem
 
-One item to turn into a workpiece.
+One item to turn into a workpiece, or into a group of them.
+
+### `as_group`
+
+```python
+as_group: bool
+```
+
+Whether this item stands for a group of one merged part.
+
+### `children`
+
+```python
+children: list[LayoutItem]
+```
+
+The items inside this one, when it stands for a group.
 
 ### `color`
 
@@ -349,37 +404,29 @@ geometry: Optional[geo.Geometry]
 
 Explicit geometry for the item, or `None` to use the layer's.
 
-### `group_id`
+### `layer_ids`
 
 ```python
-group_id: Optional[str]
+layer_ids: list[str]
 ```
 
-Group identifier, if the item is part of a group.
+The layers covering this item, in layer order.
 
-### `group_name`
+### `node_id`
 
 ```python
-group_name: Optional[str]
+node_id: Optional[str]
 ```
 
-Group display name.
+The node of the tree this item stands for, if any.
 
-### `layer_id`
+### `node_name`
 
 ```python
-layer_id: Optional[str]
+node_name: Optional[str]
 ```
 
-The layer the item belongs to, if any.
-
-### `layer_name`
-
-```python
-layer_name: Optional[str]
-```
-
-The layer's display name.
+The node's display name, when it has one.
 
 ### `normalization_matrix`
 
@@ -484,6 +531,22 @@ geometries_by_layer: list[tuple[str, geo.Geometry]]
 ```
 
 One geometry per layer, keyed by layer id.
+
+### `layer_node_ids`
+
+```python
+layer_node_ids: list[tuple[str, list[str]]]
+```
+
+The nodes each layer covers, keyed by layer id.
+
+### `nodes`
+
+```python
+nodes: list[ImportNode]
+```
+
+The file's structure as a tree, empty when it has none.
 
 ## Functions
 

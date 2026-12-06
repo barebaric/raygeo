@@ -22,6 +22,7 @@ import typing
 __all__ = [
     "ImportManifest",
     "ImportMode",
+    "ImportNode",
     "ImportNotice",
     "ImportResult",
     "ImportSpec",
@@ -73,6 +74,35 @@ class ImportManifest:
     def has_z_variation(self) -> builtins.bool:
         r"""
         Whether the file's geometry spans several Z levels.
+        """
+
+@typing.final
+class ImportNode:
+    r"""
+    One node of a vectorized document's tree.
+    
+    A shape is a leaf; a group holds the nodes inside it. The nesting is
+    the file's own, so nothing downstream rebuilds it from ids.
+    """
+    @property
+    def node_id(self) -> builtins.str:
+        r"""
+        The node's identifier in the file.
+        """
+    @property
+    def name(self) -> typing.Optional[builtins.str]:
+        r"""
+        Display name, for a group.
+        """
+    @property
+    def geometry(self) -> typing.Optional[geo.Geometry]:
+        r"""
+        The shape's geometry in native coordinates, for a shape.
+        """
+    @property
+    def children(self) -> builtins.list[ImportNode]:
+        r"""
+        The nodes inside this one, for a group.
         """
 
 @typing.final
@@ -283,18 +313,8 @@ class LayerInfo:
 @typing.final
 class LayoutItem:
     r"""
-    One item to turn into a workpiece.
+    One item to turn into a workpiece, or into a group of them.
     """
-    @property
-    def layer_id(self) -> typing.Optional[builtins.str]:
-        r"""
-        The layer the item belongs to, if any.
-        """
-    @property
-    def layer_name(self) -> typing.Optional[builtins.str]:
-        r"""
-        The layer's display name.
-        """
     @property
     def color(self) -> typing.Optional[builtins.str]:
         r"""
@@ -316,14 +336,29 @@ class LayoutItem:
         The part of the source the item uses, in native coordinates.
         """
     @property
-    def group_id(self) -> typing.Optional[builtins.str]:
+    def node_id(self) -> typing.Optional[builtins.str]:
         r"""
-        Group identifier, if the item is part of a group.
+        The node of the tree this item stands for, if any.
         """
     @property
-    def group_name(self) -> typing.Optional[builtins.str]:
+    def node_name(self) -> typing.Optional[builtins.str]:
         r"""
-        Group display name.
+        The node's display name, when it has one.
+        """
+    @property
+    def layer_ids(self) -> builtins.list[builtins.str]:
+        r"""
+        The layers covering this item, in layer order.
+        """
+    @property
+    def children(self) -> builtins.list[LayoutItem]:
+        r"""
+        The items inside this one, when it stands for a group.
+        """
+    @property
+    def as_group(self) -> builtins.bool:
+        r"""
+        Whether this item stands for a group of one merged part.
         """
     @property
     def geometry(self) -> typing.Optional[geo.Geometry]:
@@ -391,6 +426,16 @@ class VectorizedDocument:
     def geometries_by_layer(self) -> builtins.list[tuple[builtins.str, geo.Geometry]]:
         r"""
         One geometry per layer, keyed by layer id.
+        """
+    @property
+    def nodes(self) -> builtins.list[ImportNode]:
+        r"""
+        The file's structure as a tree, empty when it has none.
+        """
+    @property
+    def layer_node_ids(self) -> builtins.list[tuple[builtins.str, builtins.list[builtins.str]]]:
+        r"""
+        The nodes each layer covers, keyed by layer id.
         """
 
 @typing.final
