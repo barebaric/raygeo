@@ -81,9 +81,11 @@ def generate_group_tree():
     layer_colors = ["tomato", "steelblue"]
     for group, color in zip(groups, layer_colors):
         for child in group.children:
-            for _, geometries in child.buckets:
-                for geometry in geometries:
-                    plot_geometry(ax, geometry, color=color, linewidth=2.5)
+            for _, shapes in child.buckets:
+                for shape in shapes:
+                    plot_geometry(
+                        ax, shape.geometry, color=color, linewidth=2.5
+                    )
             name = f"{group.label} / {child.label}"
             ax.plot([], [], color=color, linewidth=2.5, label=name)
 
