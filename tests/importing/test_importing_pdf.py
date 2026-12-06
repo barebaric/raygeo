@@ -69,7 +69,7 @@ def test_import_pdf_vectorizes_and_lays_out_one_item():
 
     assert len(result.layout) == 1
     item = result.layout[0]
-    assert item.layer_id == "__default__"
+    assert item.layer_ids == ["__default__"]
     assert item.crop_window == pytest.approx((0, 0, 100, 100))
     scale = item.world_matrix.get_abs_scale()
     assert scale == pytest.approx((100 * POINTS_TO_MM, 100 * POINTS_TO_MM))
@@ -87,7 +87,7 @@ def test_import_pdf_flatten_merges_the_layers():
     assert result.vectorized is not None
     assert len(result.vectorized.geometries_by_layer) == 1
     assert len(result.layout) == 1
-    assert result.layout[0].layer_id is None
+    assert result.layout[0].layer_ids == []
 
 
 def test_import_pdf_unknown_layer_filter_falls_back_to_document():
@@ -97,7 +97,7 @@ def test_import_pdf_unknown_layer_filter_falls_back_to_document():
     assert result.vectorized is not None
     assert result.vectorized.geometries_by_layer == []
     assert len(result.layout) == 1
-    assert result.layout[0].layer_id is None
+    assert result.layout[0].layer_ids == []
     assert result.layout[0].crop_window == pytest.approx((0, 0, 100, 100))
 
 
@@ -121,7 +121,7 @@ def test_import_pdf_with_no_geometry_reports_empty_default_layer():
     assert set(geometries) == {"__default__"}
     assert geometries["__default__"].is_empty()
     assert len(result.layout) == 1
-    assert result.layout[0].layer_id == "__default__"
+    assert result.layout[0].layer_ids == ["__default__"]
     assert [notice.code for notice in result.warnings] == [
         "no_vector_geometry"
     ]
@@ -214,9 +214,10 @@ def test_import_pdf_lays_a_form_out_as_a_group():
 
     assert len(result.layout) == 1
     item = result.layout[0]
-    assert item.layer_id == "__default__"
-    assert item.group_id == "pdf-form-0"
-    assert item.group_name == "Fm0"
+    assert item.layer_ids == ["__default__"]
+    assert item.node_id == "pdf-form-0"
+    assert item.node_name == "Fm0"
+    assert item.as_group
     assert item.geometry is not None
     assert item.geometry.rect() == pytest.approx((70, 70, 80, 80))
 
@@ -225,10 +226,10 @@ def test_import_pdf_keeps_the_content_outside_forms_as_its_own_item():
     result = import_pdf(_form_pdf(content=b"0 0 m 10 10 l S /Fm0 Do"))
 
     own, form = result.layout
-    assert own.group_id is None
+    assert own.node_id is None
     assert own.geometry is not None
     assert own.geometry.rect() == pytest.approx((0, 0, 10, 10))
-    assert form.group_id == "pdf-form-0"
+    assert form.node_id == "pdf-form-0"
 
 
 def test_import_pdf_flatten_keeps_a_form_merged():
@@ -237,14 +238,17 @@ def test_import_pdf_flatten_keeps_a_form_merged():
     )
 
     assert len(result.layout) == 1
-    assert result.layout[0].group_id is None
+    assert result.layout[0].node_id is None
 
 
 def test_import_pdf_without_forms_lays_out_one_item_per_layer():
     result = import_pdf((ASSETS / "layers.pdf").read_bytes())
 
-    assert [item.layer_id for item in result.layout] == ["Layer A", "Layer B"]
-    assert [item.group_id for item in result.layout] == [None, None]
+    assert [item.layer_ids for item in result.layout] == [
+        ["Layer A"],
+        ["Layer B"],
+    ]
+    assert [item.node_id for item in result.layout] == [None, None]
 
 
 def test_import_pdf_form_item_covers_the_layer_geometry():
@@ -255,3 +259,33 @@ def test_import_pdf_form_item_covers_the_layer_geometry():
     item = result.layout[0]
     assert item.geometry is not None
     assert item.geometry.rect() == pytest.approx(layer.rect())
+
+
+def test_import_pdf_reports_the_forms_as_a_tree():
+    """Each form is one node, with the forms it paints nested in it."""
+    result = import_pdf((ASSETS / "nested-forms.pdf").read_bytes())
+
+    assert result.vectorized is not None
+    nodes = result.vectorized.nodes
+    assert nodes
+    outer = nodes[0]
+    assert outer.name is not None
+    assert outer.children
+
+
+def test_import_pdf_a_layer_lists_the_nodes_it_covers():
+    result = import_pdf(_form_pdf())
+
+    assert result.vectorized is not None
+    covered = dict(result.vectorized.layer_node_ids)
+    assert "pdf-form-0" in covered["__default__"]
+
+
+def test_import_pdf_a_form_is_one_item_whatever_layers_it_draws_on():
+    """A form is a unit, so it is one item, not one per layer."""
+    result = import_pdf((ASSETS / "nested-forms.pdf").read_bytes())
+
+    forms = [item for item in result.layout if item.as_group]
+    assert forms
+    for item in forms:
+        assert len(item.layer_ids) >= 1

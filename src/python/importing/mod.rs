@@ -5,9 +5,9 @@ use pyo3_stub_gen::derive::{
 
 use crate::geo::types::Rect;
 use crate::importing::{
-    import_pdf as import_pdf_core, ImportManifest, ImportMode, ImportNotice,
-    ImportResult, ImportSpec, LayerGeometry, LayerImportMode, LayerInfo,
-    LayoutItem, ParsedDocument, VectorizedDocument,
+    import_pdf as import_pdf_core, ImportManifest, ImportMode, ImportNode,
+    ImportNotice, ImportResult, ImportSpec, LayerGeometry, LayerImportMode,
+    LayerInfo, LayoutItem, ParsedDocument, VectorizedDocument,
 };
 use crate::python::geo::geometry::Geometry;
 use crate::python::geo::matrix::Matrix;
@@ -413,6 +413,12 @@ pub struct PyVectorizedDocument {
     /// One geometry per layer, keyed by layer id.
     #[pyo3(get)]
     pub geometries_by_layer: Vec<(String, Geometry)>,
+    /// The file's structure as a tree, empty when it has none.
+    #[pyo3(get)]
+    pub nodes: Vec<PyImportNode>,
+    /// The nodes each layer covers, keyed by layer id.
+    #[pyo3(get)]
+    pub layer_node_ids: Vec<(String, Vec<String>)>,
 }
 
 impl From<VectorizedDocument> for PyVectorizedDocument {
@@ -423,6 +429,63 @@ impl From<VectorizedDocument> for PyVectorizedDocument {
                 .into_iter()
                 .map(|(id, geometry)| (id, Geometry { inner: geometry }))
                 .collect(),
+            nodes: vectorized
+                .nodes
+                .into_iter()
+                .map(PyImportNode::from)
+                .collect(),
+            layer_node_ids: vectorized.layer_node_ids,
+        }
+    }
+}
+
+/// One node of a vectorized document's tree.
+///
+/// A shape is a leaf; a group holds the nodes inside it. The nesting is
+/// the file's own, so nothing downstream rebuilds it from ids.
+#[gen_stub_pyclass(module = "raygeo.importing")]
+#[pyclass(
+    name = "ImportNode",
+    skip_from_py_object,
+    module = "raygeo.importing"
+)]
+#[derive(Clone)]
+pub struct PyImportNode {
+    /// The node's identifier in the file.
+    #[pyo3(get)]
+    pub node_id: String,
+    /// Display name, for a group.
+    #[pyo3(get)]
+    pub name: Option<String>,
+    /// The shape's geometry in native coordinates, for a shape.
+    #[pyo3(get)]
+    pub geometry: Option<Geometry>,
+    /// The nodes inside this one, for a group.
+    #[pyo3(get)]
+    pub children: Vec<PyImportNode>,
+}
+
+impl From<ImportNode> for PyImportNode {
+    fn from(node: ImportNode) -> Self {
+        match node {
+            ImportNode::Shape(shape) => PyImportNode {
+                node_id: shape.id,
+                name: None,
+                geometry: Some(Geometry {
+                    inner: shape.geometry,
+                }),
+                children: Vec::new(),
+            },
+            ImportNode::Group(group) => PyImportNode {
+                node_id: group.id,
+                name: Some(group.name),
+                geometry: None,
+                children: group
+                    .children
+                    .into_iter()
+                    .map(PyImportNode::from)
+                    .collect(),
+            },
         }
     }
 }
@@ -436,12 +499,6 @@ impl From<VectorizedDocument> for PyVectorizedDocument {
 )]
 #[derive(Clone)]
 pub struct PyLayoutItem {
-    /// The layer the item belongs to, if any.
-    #[pyo3(get)]
-    pub layer_id: Option<String>,
-    /// The layer's display name.
-    #[pyo3(get)]
-    pub layer_name: Option<String>,
     /// Display colour as a hex string, if known.
     #[pyo3(get)]
     pub color: Option<String>,
@@ -454,12 +511,21 @@ pub struct PyLayoutItem {
     /// The part of the source the item uses, in native coordinates.
     #[pyo3(get)]
     pub crop_window: (f64, f64, f64, f64),
-    /// Group identifier, if the item is part of a group.
+    /// The node of the tree this item stands for, if any.
     #[pyo3(get)]
-    pub group_id: Option<String>,
-    /// Group display name.
+    pub node_id: Option<String>,
+    /// The node's display name, when it has one.
     #[pyo3(get)]
-    pub group_name: Option<String>,
+    pub node_name: Option<String>,
+    /// The layers covering this item, in layer order.
+    #[pyo3(get)]
+    pub layer_ids: Vec<String>,
+    /// The items inside this one, when it stands for a group.
+    #[pyo3(get)]
+    pub children: Vec<PyLayoutItem>,
+    /// Whether this item stands for a group of one merged part.
+    #[pyo3(get)]
+    pub as_group: bool,
     /// Explicit geometry for the item, or ``None`` to use the layer's.
     #[pyo3(get)]
     pub geometry: Option<Geometry>,
@@ -468,8 +534,6 @@ pub struct PyLayoutItem {
 impl From<LayoutItem> for PyLayoutItem {
     fn from(item: LayoutItem) -> Self {
         PyLayoutItem {
-            layer_id: item.layer_id,
-            layer_name: item.layer_name,
             color: item.color,
             world_matrix: Matrix {
                 inner: item.world_matrix,
@@ -478,8 +542,15 @@ impl From<LayoutItem> for PyLayoutItem {
                 inner: item.normalization_matrix,
             },
             crop_window: rect_to_tuple(item.crop_window),
-            group_id: item.group_id,
-            group_name: item.group_name,
+            node_id: item.node_id,
+            node_name: item.node_name,
+            layer_ids: item.layer_ids,
+            children: item
+                .children
+                .into_iter()
+                .map(PyLayoutItem::from)
+                .collect(),
+            as_group: item.as_group,
             geometry: item
                 .geometry
                 .map(|geometry| Geometry { inner: geometry }),
@@ -593,6 +664,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     importing_mod.add_class::<PyParsedDocument>()?;
     importing_mod.add_class::<PyVectorizedDocument>()?;
     importing_mod.add_class::<PyLayoutItem>()?;
+    importing_mod.add_class::<PyImportNode>()?;
     importing_mod.add_class::<PyImportResult>()?;
     importing_mod
         .add_function(wrap_pyfunction!(py_import_pdf, &importing_mod)?)?;

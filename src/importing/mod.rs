@@ -184,15 +184,61 @@ pub struct ParsedDocument {
 pub struct VectorizedDocument {
     /// One geometry per layer, keyed by layer id.
     pub geometries_by_layer: Vec<(String, Geometry)>,
+    /// The file's structure as a tree, empty when it has none.
+    pub nodes: Vec<ImportNode>,
+    /// The nodes each layer covers, keyed by layer id.
+    ///
+    /// The reference points from the layer to the node, so a node can be
+    /// covered by several layers and no node has to carry a layer.
+    pub layer_node_ids: Vec<(String, Vec<String>)>,
 }
 
-/// One item to turn into a workpiece.
+/// One node of a vectorized document's tree.
+///
+/// A shape is a leaf and becomes one workpiece; a group becomes one
+/// object holding its children. The nesting is the file's own, so
+/// nothing downstream rebuilds it from ids.
+#[derive(Clone, Debug)]
+pub enum ImportNode {
+    /// A shape, the leaf of the tree.
+    Shape(ImportShape),
+    /// A group, holding the shapes and groups inside it.
+    Group(ImportGroup),
+}
+
+impl ImportNode {
+    /// The node's identifier in the file.
+    pub fn id(&self) -> &str {
+        match self {
+            ImportNode::Shape(shape) => &shape.id,
+            ImportNode::Group(group) => &group.id,
+        }
+    }
+}
+
+/// One shape of a source file: a leaf of the import tree.
+#[derive(Clone, Debug)]
+pub struct ImportShape {
+    /// Identifier of this shape in the file.
+    pub id: String,
+    /// The shape's geometry in native coordinates.
+    pub geometry: Geometry,
+}
+
+/// One group of a source file, with the nodes inside it.
+#[derive(Clone, Debug)]
+pub struct ImportGroup {
+    /// Identifier of this group in the file.
+    pub id: String,
+    /// Display name for the resulting group.
+    pub name: String,
+    /// The shapes and groups inside this one, in file order.
+    pub children: Vec<ImportNode>,
+}
+
+/// One item to turn into a workpiece, or into a group of them.
 #[derive(Clone, Debug)]
 pub struct LayoutItem {
-    /// The layer the item belongs to, if any.
-    pub layer_id: Option<String>,
-    /// The layer's display name.
-    pub layer_name: Option<String>,
     /// Display colour as a hex string, if known.
     pub color: Option<String>,
     /// Transform from normalized (0..1, Y-up) to world millimetres.
@@ -201,15 +247,25 @@ pub struct LayoutItem {
     pub normalization_matrix: Matrix,
     /// The part of the source the item uses, in native coordinates.
     pub crop_window: Rect,
-    /// Group identifier, if the item is part of a group.
-    pub group_id: Option<String>,
-    /// Group display name.
-    pub group_name: Option<String>,
+    /// The node of the tree this item stands for, if any.
+    pub node_id: Option<String>,
+    /// The node's display name, when it has one.
+    pub node_name: Option<String>,
+    /// The layers covering this item, in layer order.
+    ///
+    /// A node is one thing and may be covered by several layers; the
+    /// covering layers are what the embedding application turns into one
+    /// step per layer.
+    pub layer_ids: Vec<String>,
+    /// The items inside this one, when it stands for a group.
+    pub children: Vec<LayoutItem>,
+    /// Whether this item stands for a group of one merged part.
+    pub as_group: bool,
     /// Explicit geometry for the item, or `None` to use the layer's.
     ///
-    /// An item that stands for one group of a layer carries the group's
-    /// geometry in native coordinates here, so the embedding application
-    /// can render and place it on its own.
+    /// An item that stands for a group carries the group's geometry in
+    /// native coordinates here, so the embedding application can render
+    /// and place it on its own.
     pub geometry: Option<Geometry>,
 }
 
