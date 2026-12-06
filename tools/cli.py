@@ -98,9 +98,18 @@ def _generate_images(
                 if (
                     not force
                     and img_path.exists()
-                    and image_compare.looks_identical(img_path, new_bytes)
+                    and image_compare.bytes_identical(img_path, new_bytes)
                 ):
                     print(f"    {img_path.name} unchanged")
+                elif (
+                    not force
+                    and img_path.exists()
+                    and image_compare.visually_similar(img_path, new_bytes)
+                ):
+                    print(
+                        f"    {img_path.name} insufficiently different,"
+                        " skipping"
+                    )
                 else:
                     img_path.write_bytes(new_bytes)
                 produced.add(img_path)
