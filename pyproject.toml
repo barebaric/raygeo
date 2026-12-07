@@ -42,7 +42,7 @@ docs = [
     # enough to re-render the example plots, which would make the
     # generated images irreproducible and trip the CI staleness check.
     # Bump deliberately, then run `make docs` and commit the result.
-    "matplotlib==3.11.0",
+    "matplotlib==3.11.2",
     "mdformat",
     "mdformat-frontmatter",
     "mdformat-tables",
