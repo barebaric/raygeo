@@ -639,3 +639,69 @@ async def test_client_list_and_connection_status(rig):
     listing = await client.request(protocol.SESSION_LIST)
     session = listing["payload"]["sessions"][0]
     assert session["connection_status"] == "DISCONNECTED"
+
+
+class SlowSession:
+    """A hosted session whose interactive commands take *delay*
+    seconds — longer than the test daemon's keepalive deadline."""
+
+    def __init__(self, config, delay=0.0, event_callback=None):
+        self.delay = delay
+
+    @property
+    def state(self):
+        raise AttributeError
+
+    job_running = False
+    resource_uri = None
+    buffer_count = 0
+    rx_buffer_size = 0
+    pending_commands = []
+
+    async def connect(self):
+        await asyncio.sleep(0)
+
+    async def disconnect(self):
+        await asyncio.sleep(0)
+
+    async def execute_interactive_command(self, **kwargs):
+        await asyncio.sleep(self.delay)
+        return ["ok"]
+
+    async def run(self, **kwargs):
+        await asyncio.sleep(0)
+
+
+async def test_keepalive_survives_long_running_command():
+    """A command that outlasts the keepalive deadline must not look
+    like a dead client: the daemon keeps reading pings and events
+    while the command is in flight (issue #937)."""
+    delay = 1.5
+
+    def factory(protocol_name, config, dialect, event_callback):
+        return SlowSession(config, delay, event_callback)
+
+    daemon = Daemon(
+        DaemonConfig(port=0, keepalive_interval=0.2),
+        session_factory=factory,
+    )
+    server = await daemon.start()
+    port = server.sockets[0].getsockname()[1]
+    try:
+        client = await connect_client(port)
+        sid = await client.open_session()
+        started = time.monotonic()
+        reply = await client.request(
+            protocol.SESSION_COMMAND,
+            {
+                "session_id": sid,
+                "method": "execute_interactive_command",
+                "args": {"command": "G4 S8"},
+            },
+        )
+        assert reply["ok"], reply
+        assert time.monotonic() - started >= delay
+        follow_up = await client.request(protocol.SESSION_LIST)
+        assert follow_up["ok"]
+    finally:
+        await daemon.stop()

@@ -4,8 +4,10 @@
 //! Port of Rayforge's `MarlinSerialDriver` protocol behavior.  The
 //! device announces itself by sending output unprompted — stock
 //! Marlin prints a `start` line, but custom forks may emit only a
-//! boot banner or ack with bare `ok`; a port that stays silent
-//! marks a phantom.  Positions are polled with `M114` instead of `?`
+//! boot banner or ack with bare `ok`.  Boards that do not reset on
+//! port open stay silent, so the handshake probes them with
+//! `M115`; a port that never answers at all is a phantom.
+//! Positions are polled with `M114` instead of `?`
 //! status reports, and there is no feed-hold support — pausing is
 //! the caller's concern.  Commands use the same strict ping-pong as
 //! the other minimal sessions: send one line, wait for its
@@ -52,6 +54,9 @@ use crate::driver::core::types::{
 };
 
 use super::parser;
+
+/// Per-probe acknowledgement timeout for the `M115` handshake probe.
+const HANDSHAKE_PROBE_ACK_TIMEOUT: f64 = 2.0;
 
 /// Configuration for the Marlin session.
 #[derive(Clone)]
@@ -141,14 +146,34 @@ impl MarlinSerialDriver {
     // ---------------------------------------------------------------
 
     /// Wait for the device to announce itself.  Booting devices
-    /// speak unprompted — with `start`, a banner or an ack — so
-    /// this simply waits for the first output line.
+    /// speak unprompted — with `start`, a banner or an ack — so this
+    /// first waits for the first output line.  Boards that do not
+    /// reset on port open (e.g. Creality 4.2.x) stay completely
+    /// silent instead, so while waiting the session also probes the
+    /// device with `M115`: its reply is ordinary device output and
+    /// satisfies the handshake like any unsolicited line.
     async fn await_handshake(&self) -> bool {
         let deadline =
             tokio::time::Instant::now() + secs(self.config.handshake_timeout);
-        tokio::select! {
-            _ = self.base.handshake_received.wait() => true,
-            _ = tokio::time::sleep_until(deadline) => false,
+        let mut next_probe = tokio::time::Instant::now()
+            + secs(self.config.handshake_poll_interval);
+        loop {
+            tokio::select! {
+                _ = self.base.handshake_received.wait() => return true,
+                _ = tokio::time::sleep_until(deadline) => return false,
+                _ = tokio::time::sleep_until(next_probe) => {
+                    if self.base.transport.is_open() {
+                        let remaining = deadline.saturating_duration_since(
+                            tokio::time::Instant::now(),
+                        );
+                        let ack_timeout =
+                            remaining.min(secs(HANDSHAKE_PROBE_ACK_TIMEOUT));
+                        let _ = self.base.await_ack("M115", ack_timeout).await;
+                    }
+                    next_probe = tokio::time::Instant::now()
+                        + secs(self.config.handshake_poll_interval);
+                }
+            }
         }
     }
 
@@ -183,13 +208,16 @@ impl MarlinSerialDriver {
     // RX handling
     // ---------------------------------------------------------------
 
-    /// Accepts the first device output as the handshake.  The
-    /// session transmits nothing until the handshake resolves, so
-    /// any complete line here is unprompted device output: proof of
-    /// a live device.  Stock Marlin announces itself with `start`,
-    /// but custom firmware forks may only print a banner or ack
-    /// with bare `ok`; requiring the exact line locked those out.
-    /// Only a fully silent port is a phantom.
+    /// Accepts the first device output as the handshake.  Stock
+    /// Marlin announces itself with `start`, but custom firmware
+    /// forks may only print a banner or ack with bare `ok`;
+    /// requiring the exact line locked those out.  Only a fully
+    /// silent port is a phantom.
+    ///
+    /// While the handshake is pending the session's own `M115`
+    /// probes are in flight, so output may also be the probe's
+    /// reply — which proves the same thing: a live device on the
+    /// port.
     fn maybe_announce_handshake(&self, line: &str) {
         if self.base.handshake_received.is_set() {
             return;
