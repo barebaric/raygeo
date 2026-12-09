@@ -29,10 +29,13 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const SCAN_CONCURRENCY: usize = 32;
 /// Maximum probes in flight during the confirmation pass.
 const PROBE_CONCURRENCY: usize = 8;
-/// Per-host probe timeout (connect + command + response).
-const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Per-host probe timeout (connect + command + response). Generous
+/// on purpose: a loaded host (or CI runner) may take seconds to
+/// schedule the responder, and the extra window only costs wall time
+/// on hosts that accept connects but never answer.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long to read a probe response before giving up.
-const PROBE_READ_WINDOW: Duration = Duration::from_secs(1);
+const PROBE_READ_WINDOW: Duration = Duration::from_secs(2);
 
 /// One caller's declaration of how its devices appear on the
 /// network: a TCP port plus an optional confirmation probe.

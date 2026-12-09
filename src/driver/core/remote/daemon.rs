@@ -226,6 +226,10 @@ struct Host {
     job: Mutex<Option<Job>>,
     job_task: Mutex<Option<JoinHandle<()>>>,
     connection_status: Mutex<String>,
+    /// Sender half of the host's event channel, kept so the spawned
+    /// job task can route its completion through the same FIFO the
+    /// session's Progress events travel (see `start_job`).
+    events_tx: mpsc::UnboundedSender<WireEvent>,
 }
 
 impl Host {
@@ -914,7 +918,7 @@ impl Daemon {
             ));
         }
         let (tx, rx) = mpsc::unbounded_channel();
-        let sink = Arc::new(ChannelSink { tx });
+        let sink = Arc::new(ChannelSink { tx: tx.clone() });
         let session = self
             .factory
             .create(protocol_name, config.clone(), dialect.clone(), sink)
@@ -936,6 +940,7 @@ impl Daemon {
             job: Mutex::new(None),
             job_task: Mutex::new(None),
             connection_status: Mutex::new("DISCONNECTED".to_string()),
+            events_tx: tx.clone(),
         });
         self.hosts
             .lock()
@@ -1224,6 +1229,19 @@ impl Daemon {
                     job.data["current_op"] = json!(op);
                 }
             }
+            WireEvent::JobError { .. } => {
+                if let Some(job) = host.job.lock().unwrap().as_mut() {
+                    job.data["running"] = json!(false);
+                }
+            }
+            // Internal bookkeeping only: settle the job record without
+            // putting anything on the wire.
+            WireEvent::JobSettled => {
+                if let Some(job) = host.job.lock().unwrap().as_mut() {
+                    job.data["running"] = json!(false);
+                }
+                return;
+            }
             _ => {}
         }
         self.fan_out(host, event);
@@ -1320,7 +1338,6 @@ impl Daemon {
                 });
         let session = host.session.clone();
         let job_host = host.clone();
-        let daemon = self.clone();
         let task = tokio::spawn(async move {
             let result = session
                 .run(
@@ -1333,17 +1350,21 @@ impl Daemon {
                     estimates,
                 )
                 .await;
-            if let Some(job) = job_host.job.lock().unwrap().as_mut() {
-                job.data["running"] = json!(false);
-            }
-            if let Err(err) = result {
-                daemon.fan_out(
-                    &job_host,
-                    WireEvent::JobError {
+            // Settle through the host's event channel instead of
+            // writing the job record directly: the channel is FIFO,
+            // so every Progress event the run emitted is applied
+            // before the job is marked not-running. A direct write
+            // could race the pump and let observers see a finished
+            // job whose current_op is still stale.
+            if let Err(err) = &result {
+                job_host
+                    .events_tx
+                    .send(WireEvent::JobError {
                         message: err.to_string(),
-                    },
-                );
+                    })
+                    .ok();
             }
+            let _ = job_host.events_tx.send(WireEvent::JobSettled);
         });
         *host.job_task.lock().unwrap() = Some(task);
         Ok(json!({"job": handle}))
