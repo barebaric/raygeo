@@ -127,6 +127,28 @@ class TestHandshake:
         )
         await session.disconnect()
 
+    async def test_silent_board_connects_via_m115_probe(self, mock, events):
+        # Boards that do not reset on port open (e.g. Creality 4.2.x)
+        # never announce themselves; the handshake's M115 probe wakes
+        # them and its reply satisfies the handshake.
+        session = make_marlin_session(
+            mock, events, config={"status_poll_interval": 60.0}
+        )
+        await session.connect()
+        await wait_until(lambda: mock.is_connected)
+        await wait_until(
+            lambda: any(chunk.startswith(b"M115") for chunk in mock.sent()),
+            timeout=5,
+        )
+        mock.push(b"FIRMWARE_NAME:Marlin 2.1.2\r\nok\r\n")
+        await events.wait_for(
+            DriverEvent.ConnectionStatusChanged,
+            lambda event: event.status == "CONNECTED",
+            timeout=5,
+        )
+        assert session.state is not None
+        await session.disconnect()
+
 
 class TestPositionReports:
     async def test_m114_updates_state(self, mock, events):

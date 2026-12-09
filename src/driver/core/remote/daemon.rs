@@ -465,13 +465,21 @@ impl Daemon {
                 frame = protocol::read_frame(&mut reader) => match frame {
                     Ok(message) => {
                         *client.last_rx.lock().unwrap() = Instant::now();
-                        if let Some(reply) =
-                            self.dispatch(&client, message).await
-                        {
-                            if !client.send(reply) {
-                                break;
+                        let daemon = self.clone();
+                        let client = client.clone();
+                        tokio::spawn(async move {
+                            if let Some(reply) =
+                                daemon.dispatch(&client, message).await
+                            {
+                                if !client.send(reply) {
+                                    log_crate::debug!(
+                                        "reply to client {} dropped: \
+                                         queue full",
+                                        client.id
+                                    );
+                                }
                             }
-                        }
+                        });
                     }
                     Err(WireError::Connection(message)) => {
                         log_crate::debug!(
