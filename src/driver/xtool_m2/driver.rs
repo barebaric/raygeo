@@ -684,6 +684,10 @@ impl M2Connection {
 }
 
 fn insecure_connector() -> Result<Connector, DriverError> {
+    // rustls deprecates the ring provider in favour of aws-lc-rs (which
+    // this crate avoids: it needs cmake/NASM to build). Keep ring until
+    // there is a reason to switch; drop this allow then.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier = Arc::new(AllowInvalidCerts(provider.clone()));
     let config = rustls::ClientConfig::builder_with_provider(provider)
