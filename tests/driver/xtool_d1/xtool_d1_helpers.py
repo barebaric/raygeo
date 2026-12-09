@@ -7,7 +7,9 @@ imports in the flat driver tests stay unambiguous.
 
 import asyncio
 import time
+from contextlib import asynccontextmanager
 
+from raygeo.driver.core import DriverEvent
 from raygeo.driver.xtool_d1 import XtoolNetworkDriver
 from raygeo.driver.xtool_d1.emulator import XtoolEmulator
 
@@ -18,6 +20,7 @@ FAST_CONFIG = {
     "reconnect_delay": 0.2,
     "homing_timeout": 5.0,
     "job_start_timeout": 5.0,
+    "job_settle_grace": 0.1,
     "poll_interval": 0.05,
 }
 
@@ -79,3 +82,31 @@ async def start_emulator(**kwargs):
     emulator = XtoolEmulator(**kwargs)
     http_port, ws_port = await emulator.start()
     return emulator
+
+
+@asynccontextmanager
+async def running_session(events, emulator_kwargs=None, config=None):
+    """A connected session against an emulator with custom behavior.
+
+    Yields ``(session, emulator)``; both are torn down on exit.
+    """
+    emulator = XtoolEmulator(**(emulator_kwargs or {}))
+    http_port, ws_port = await emulator.start()
+    session = make_session(
+        events,
+        config={
+            "http_port": http_port,
+            "ws_port": ws_port,
+            **(config or {}),
+        },
+    )
+    try:
+        await session.connect()
+        await events.wait_for(
+            DriverEvent.ConnectionStatusChanged,
+            lambda event: event.status == "CONNECTED",
+        )
+        yield session, emulator
+    finally:
+        await session.disconnect()
+        await emulator.stop()
