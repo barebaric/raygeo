@@ -374,6 +374,11 @@ pub enum WireEvent {
     JobError {
         message: String,
     },
+    /// Daemon-internal: a spawned job task settled. Routed through the
+    /// host's event channel (never serialized or fanned out) so the
+    /// job is marked not-running only after its queued Progress events
+    /// have been applied.
+    JobSettled,
     Lease {
         holder: Option<String>,
         reason: String,
@@ -434,6 +439,9 @@ impl WireEvent {
             Self::JobError { message } => {
                 json!({"kind": KIND_JOB_ERROR, "message": message})
             }
+            // Internal only; the daemon settles jobs without ever
+            // putting this on the wire.
+            Self::JobSettled => Value::Null,
             Self::Lease { holder, reason } => json!({
                 "kind": KIND_LEASE,
                 "holder": holder,

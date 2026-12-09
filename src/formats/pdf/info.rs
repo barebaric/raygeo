@@ -441,7 +441,7 @@ pub(crate) fn parse_number(
     let (_, object) = document.dereference(object).ok()?;
     match object {
         Object::Integer(value) => Some(*value as f64),
-        Object::Real(value) => Some(*value as f64),
+        Object::Real(value) => Some(*value),
         _ => None,
     }
 }

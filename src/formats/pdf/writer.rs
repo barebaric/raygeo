@@ -81,8 +81,8 @@ pub fn write_image_page(
             "MediaBox" => vec![
                 Object::Real(0.0),
                 Object::Real(0.0),
-                Object::Real(page_width_pt as f32),
-                Object::Real(page_height_pt as f32),
+                Object::Real(page_width_pt),
+                Object::Real(page_height_pt),
             ],
             "Contents" => content_id,
             "Resources" => dictionary! {

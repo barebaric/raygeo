@@ -311,6 +311,10 @@ pub async fn connect_stream(
     };
 
     let roots = load_roots(ca_path)?;
+    // rustls deprecates the ring provider in favour of aws-lc-rs (which
+    // this crate avoids: it needs cmake/NASM to build). Keep ring until
+    // there is a reason to switch; drop this allow then.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
