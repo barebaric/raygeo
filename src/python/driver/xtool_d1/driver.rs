@@ -49,6 +49,12 @@ fn build_config(dict: Option<&Bound<'_, PyDict>>) -> PyResult<XtoolConfig> {
     if let Some(v) = get_f64(dict, "job_start_timeout")? {
         config.job_start_timeout = v;
     }
+    if let Some(v) = get_f64(dict, "job_settle_grace")? {
+        config.job_settle_grace = v;
+    }
+    if let Some(v) = get_f64(dict, "upload_min_rate")? {
+        config.upload_min_rate = v;
+    }
     if let Some(v) = get_f64(dict, "poll_interval")? {
         config.poll_interval = v;
     }

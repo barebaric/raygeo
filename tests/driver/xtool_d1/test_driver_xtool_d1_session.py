@@ -2,11 +2,13 @@
 the xTool WiFi firmware emulator."""
 
 import asyncio
+import time
 
 import pytest
 from xtool_d1_helpers import (
     EventRecorder,
     make_session,
+    running_session,
     wait_until,
 )
 
@@ -261,6 +263,104 @@ class TestJobs:
             lambda e: e.state.status.name == "RUN",
         )
         await asyncio.wait_for(task, 5.0)
+
+
+class TestJobSupervision:
+    async def test_job_completes_when_working_events_are_absent(self, events):
+        # This firmware answers /read with ok but never sends
+        # ok:WORKING_*; only the final ok:IDLE is emitted.
+        async with running_session(
+            events,
+            emulator_kwargs={
+                "emit_job_working_event": False,
+                "job_duration": 1.0,
+            },
+            config={"job_start_timeout": 0.5},
+        ) as (session, emulator):
+            await asyncio.wait_for(session.run("M5\n"), 5.0)
+            assert emulator.started_files == ["/tmp.gcode"]
+
+    async def test_stale_idle_does_not_end_the_job(self, events):
+        # An IDLE left over from the previous job arrives around
+        # /read; the job is still running and must not be reported
+        # as finished.
+        async with running_session(
+            events,
+            emulator_kwargs={
+                "emit_job_working_event": False,
+                "stale_idle_on_read": True,
+                "job_duration": 1.0,
+            },
+        ) as (session, _):
+            started = time.monotonic()
+            await asyncio.wait_for(session.run("M5\n"), 5.0)
+            assert time.monotonic() - started >= 0.8
+
+    async def test_job_completes_when_working_state_is_unavailable(
+        self, events
+    ):
+        # The fallback firmware emits no WORKING_* event and has no
+        # working-state endpoint; the final IDLE is all there is.
+        async with running_session(
+            events,
+            emulator_kwargs={
+                "emit_job_working_event": False,
+                "working_state_available": False,
+                "job_duration": 0.2,
+            },
+        ) as (session, _):
+            await asyncio.wait_for(session.run("M5\n"), 5.0)
+
+    async def test_failed_start_stops_the_machine(self, events):
+        # No job-state events and no working-state endpoint: the
+        # driver must not walk away from a possibly running job.
+        async with running_session(
+            events,
+            emulator_kwargs={
+                "emit_job_working_event": False,
+                "working_state_available": False,
+                "job_duration": 10.0,
+            },
+            config={"job_start_timeout": 0.3},
+        ) as (session, emulator):
+            with pytest.raises(RuntimeError, match="did not start"):
+                await asyncio.wait_for(session.run("M5\n"), 5.0)
+            assert "stop" in emulator.job_actions
+
+    async def test_upload_timeout_scales_with_payload_size(self, events):
+        # A multi-hundred-KB upload needs longer than the control
+        # request budget; the scaled /upload budget must cover it.
+        gcode = "G1 X1 Y1 F1000\n" * 16384  # ~256 KiB
+        async with running_session(
+            events,
+            emulator_kwargs={
+                "job_duration": 0.1,
+                "upload_delay": 1.0,
+            },
+            config={
+                "request_timeout": 0.5,
+                "upload_min_rate": 16384.0,
+            },
+        ) as (session, _):
+            await asyncio.wait_for(session.run(gcode), 10.0)
+
+    async def test_fixed_request_timeout_still_fails_uploads(self, events):
+        # Proves the previous test depends on the scaled budget
+        # rather than on the request budget being large enough.
+        gcode = "G1 X1 Y1 F1000\n" * 16384  # ~256 KiB
+        async with running_session(
+            events,
+            emulator_kwargs={
+                "job_duration": 0.1,
+                "upload_delay": 1.0,
+            },
+            config={
+                "request_timeout": 0.5,
+                "upload_min_rate": 1e9,
+            },
+        ) as (session, _):
+            with pytest.raises(TimeoutError, match="no response"):
+                await asyncio.wait_for(session.run(gcode), 10.0)
 
 
 class TestEvents:

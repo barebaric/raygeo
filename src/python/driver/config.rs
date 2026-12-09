@@ -307,6 +307,8 @@ config_pyclass!(
         reconnect_delay: f64 = 5.0,
         homing_timeout: f64 = 120.0,
         job_start_timeout: f64 = 15.0,
+        job_settle_grace: f64 = 2.0,
+        upload_min_rate: f64 = 16384.0,
         poll_interval: f64 = 0.5,
     ],
     optional: [],

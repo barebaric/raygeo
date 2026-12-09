@@ -1173,6 +1173,12 @@ host: str
 http_port: int
 ```
 
+### `job_settle_grace`
+
+```python
+job_settle_grace: float
+```
+
 ### `job_start_timeout`
 
 ```python
@@ -1195,6 +1201,12 @@ reconnect_delay: float
 
 ```python
 request_timeout: float
+```
+
+### `upload_min_rate`
+
+```python
+upload_min_rate: float
 ```
 
 ### `ws_port`

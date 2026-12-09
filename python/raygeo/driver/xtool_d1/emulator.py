@@ -49,8 +49,22 @@ class XtoolEmulator:
         job_duration=None,
         speed_factor=DEFAULT_SPEED_FACTOR,
         keep_http_open=False,
+        emit_job_working_event=True,
+        working_state_available=True,
+        stale_idle_on_read=False,
+        upload_delay=0.0,
     ):
         self.machine_type = machine_type
+        # Some firmware never announces `ok:WORKING_*` for /read
+        # jobs and only sends `ok:IDLE` when the job is done.
+        self.emit_job_working_event = emit_job_working_event
+        # Some firmware does not expose `/system?action=get_working_sta`.
+        self.working_state_available = working_state_available
+        # Broadcast an IDLE left over from a previous job while
+        # `/read` is handled.
+        self.stale_idle_on_read = stale_idle_on_read
+        # Delay the `/upload` reply to emulate a slow transfer.
+        self.upload_delay = upload_delay
         # Real firmware ignores `Connection: close` and leaves the
         # socket open for the next request, so the driver must not
         # wait for EOF to see a complete response.  Tests opt into
@@ -135,6 +149,8 @@ class XtoolEmulator:
             if request is None:
                 return
             method, target, headers, body = request
+            if urlsplit(target).path == "/upload" and self.upload_delay:
+                await asyncio.sleep(self.upload_delay)
             response = self._route(method, target, headers, body)
             status = 200 if response is not None else 404
             payload = (
@@ -206,6 +222,8 @@ class XtoolEmulator:
                     }
                 )
             if action == "get_working_sta":
+                if not self.working_state_available:
+                    return self._result("fail")
                 working = (
                     "1"
                     if self._job_task is not None and not self._job_task.done()
@@ -239,6 +257,8 @@ class XtoolEmulator:
                 return self._result("fail")
             if self.uploaded is None:
                 return self._result("fail")
+            if self.stale_idle_on_read:
+                self._broadcast("ok:IDLE")
             self._start_job()
             return self._result("ok")
 
@@ -296,7 +316,8 @@ class XtoolEmulator:
             return
 
         async def _job():
-            self._broadcast("ok:WORKING_ONLINE")
+            if self.emit_job_working_event:
+                self._broadcast("ok:WORKING_ONLINE")
             remaining = self.job_duration
             while remaining > 0:
                 await asyncio.sleep(0.01)

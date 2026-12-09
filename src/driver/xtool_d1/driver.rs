@@ -11,7 +11,7 @@ use crate::driver::core::driver::{SetupField, SetupKind};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -53,8 +53,15 @@ pub struct XtoolConfig {
     pub reconnect_delay: f64,
     /// Budget for the homing cycle (M28) to report idle again.
     pub homing_timeout: f64,
-    /// Budget for the first job-state event after starting a job.
+    /// Budget for the machine to report activity after a job start;
+    /// a machine that stays silent is stopped and reported as failed.
     pub job_start_timeout: f64,
+    /// How long an IDLE must persist before it counts as job
+    /// completion, so a stale IDLE cannot end a starting job.
+    pub job_settle_grace: f64,
+    /// Minimum sustained upload throughput (bytes per second)
+    /// assumed when sizing the `/upload` budget.
+    pub upload_min_rate: f64,
     /// Interval of the HTTP liveness poll.
     pub poll_interval: f64,
 }
@@ -70,12 +77,25 @@ impl XtoolConfig {
             reconnect_delay: 5.0,
             homing_timeout: 120.0,
             job_start_timeout: 15.0,
+            job_settle_grace: 2.0,
+            upload_min_rate: 16.0 * 1024.0,
             poll_interval: 0.5,
         }
     }
 
     fn secs(v: f64) -> Duration {
         Duration::from_secs_f64(v.max(0.0))
+    }
+
+    /// Budget for uploading a job of `len` bytes.
+    ///
+    /// Multi-megabyte jobs take tens of seconds to transfer over the
+    /// machine's Wi-Fi, so the fixed request budget only covers the
+    /// handshake and the reply; the transfer itself is sized from a
+    /// conservative minimum throughput.
+    fn upload_timeout(&self, len: usize) -> Duration {
+        let rate = self.upload_min_rate.max(1.0);
+        XtoolConfig::secs(self.request_timeout + len as f64 / rate)
     }
 
     fn base(&self) -> String {
@@ -528,6 +548,62 @@ impl XtoolNetworkDriver {
         result
     }
 
+    /// Like [`Self::request_get`], but without mirroring the
+    /// exchange into the raw-I/O console: job supervision polls the
+    /// working state repeatedly and would otherwise flood a debug
+    /// dump.
+    async fn poll_get(&self, path: &str) -> Result<String, DriverError> {
+        let result = http::get(
+            &self.config.host,
+            self.config.http_port,
+            path,
+            XtoolConfig::secs(self.config.request_timeout),
+        )
+        .await
+        .and_then(|response| {
+            if response.status == 200 {
+                Ok(response)
+            } else {
+                Err(DriverError::Connection(format!(
+                    "unexpected HTTP status {} for {path}",
+                    response.status
+                )))
+            }
+        })
+        .map(|response| response.text());
+        match &result {
+            Ok(text) => log_crate::debug!("GET {path} -> {}", text.trim()),
+            Err(err) => log_crate::debug!("GET {path} failed: {err}"),
+        }
+        result
+    }
+
+    /// Query whether the machine reports a job running.
+    ///
+    /// Returns `None` when the firmware does not expose the working
+    /// state, so callers fall back to the WebSocket events.
+    async fn query_working(&self) -> Option<bool> {
+        let text =
+            self.poll_get("/system?action=get_working_sta").await.ok()?;
+        let payload: HashMap<String, Value> =
+            serde_json::from_str(&text).ok()?;
+        if payload.get("result").and_then(Value::as_str) != Some("ok") {
+            return None;
+        }
+        match payload.get("working") {
+            Some(Value::String(value)) => match value.as_str() {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            },
+            Some(Value::Number(value)) => {
+                value.as_i64().map(|value| value != 0)
+            }
+            Some(Value::Bool(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
     /// Mirror an HTTP exchange into the raw-I/O log so debug dumps
     /// show the actual device conversation.
     fn log_http_result(&self, result: &Result<String, DriverError>) {
@@ -627,7 +703,7 @@ impl XtoolNetworkDriver {
             "file",
             "rayforge.gcode",
             gcode.as_bytes(),
-            XtoolConfig::secs(self.config.request_timeout),
+            self.config.upload_timeout(gcode.len()),
         )
         .await
         .and_then(|response| {
@@ -649,23 +725,144 @@ impl XtoolNetworkDriver {
         let text = self.request_get("/read?file=%2Ftmp.gcode").await?;
         self.check_result(&text, "the job start")?;
 
-        let started = self.started.wait();
-        tokio::pin!(started);
-        let settled = self.settled.wait();
-        tokio::pin!(settled);
-        let deadline = tokio::time::Instant::now()
-            + XtoolConfig::secs(self.config.job_start_timeout);
-        tokio::select! {
-            _ = &mut started => {}
-            _ = &mut settled => {}
-            _ = tokio::time::sleep_until(deadline) => {
+        // `/read` -> ok means the machine accepted and queued the
+        // job. Some firmware never emits `ok:WORKING_*` for /read
+        // jobs and only reports `ok:IDLE` when the job is done, so
+        // the start is tracked by polling the machine's working
+        // state in addition to the WebSocket events.
+        if self.await_job_start().await? == JobStart::Running {
+            self.wait_job_finished().await
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Wait for the job acknowledged by `/read` to be observed
+    /// running.
+    ///
+    /// An IDLE that arrives around `/read` must not be mistaken for
+    /// the new job's completion, so it is only accepted once the
+    /// machine has stayed idle for `job_settle_grace`. If the
+    /// machine never reports any activity, the job is stopped again
+    /// instead of being abandoned while it may still be running.
+    async fn await_job_start(&self) -> Result<JobStart, DriverError> {
+        let deadline =
+            Instant::now() + XtoolConfig::secs(self.config.job_start_timeout);
+        let mut idle_since: Option<Instant> = None;
+        loop {
+            if self.is_cancelled.load(Ordering::SeqCst) {
+                return Ok(JobStart::Finished);
+            }
+            if self.ws_lost.is_set() {
+                return Err(DriverError::Connection(
+                    "connection lost while waiting for the machine".to_string(),
+                ));
+            }
+            if self.started.is_set() {
+                self.started.clear();
+                return Ok(JobStart::Running);
+            }
+            let idle = self.settled.is_set();
+            if idle {
+                self.settled.clear();
+            }
+            match self.query_working().await {
+                Some(true) => return Ok(JobStart::Running),
+                Some(false) | None => {
+                    if idle && idle_since.is_none() {
+                        idle_since = Some(Instant::now());
+                    }
+                }
+            }
+            if let Some(since) = idle_since {
+                let grace = XtoolConfig::secs(self.config.job_settle_grace);
+                if since.elapsed() >= grace {
+                    return Ok(JobStart::Finished);
+                }
+            } else if Instant::now() >= deadline {
+                self.stop_unstarted_job().await;
                 return Err(DriverError::Device(
                     "the machine did not start the job".to_string(),
                 ));
             }
+            tokio::time::sleep(XtoolConfig::secs(self.config.poll_interval))
+                .await;
         }
-        self.wait_settled(f64::INFINITY).await
     }
+
+    /// Wait until a running job reaches IDLE.
+    ///
+    /// An IDLE event is verified against the machine's working state
+    /// so a stale event cannot end the job, and the state is polled
+    /// as a fallback for firmware that stops sending events.
+    async fn wait_job_finished(&self) -> Result<(), DriverError> {
+        let mut running_seen = false;
+        loop {
+            if self.is_cancelled.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            if self.ws_lost.is_set() {
+                return Err(DriverError::Connection(
+                    "connection lost while waiting for the machine".to_string(),
+                ));
+            }
+            let idle = self.settled.is_set();
+            if idle {
+                self.settled.clear();
+            }
+            match self.query_working().await {
+                Some(true) => running_seen = true,
+                Some(false) => {
+                    if running_seen || idle {
+                        return Ok(());
+                    }
+                }
+                None => {
+                    if idle {
+                        return Ok(());
+                    }
+                }
+            }
+            let settled = self.settled.wait();
+            tokio::pin!(settled);
+            tokio::select! {
+                _ = &mut settled => {}
+                _ = self.ws_lost.wait() => {
+                    return Err(DriverError::Connection(
+                        "connection lost while waiting for the machine"
+                            .to_string(),
+                    ));
+                }
+                _ = tokio::time::sleep(XtoolConfig::secs(
+                    self.config.poll_interval,
+                )) => {}
+            }
+        }
+    }
+
+    /// Stop a job that was accepted but never observed running, so
+    /// a failed start cannot leave the laser on unattended.
+    async fn stop_unstarted_job(&self) {
+        let stop = async {
+            let text = self.request_get("/cnc/data?action=stop").await?;
+            self.check_result(&text, "the stop command")
+        };
+        if let Err(err) = stop.await {
+            log_crate::warn!("Stopping the unstarted xTool job failed: {err}");
+        }
+        if let Err(err) = self.execute_block(STOP_FLUSH_BLOCK.to_string()).await
+        {
+            log_crate::warn!("Sending the stop flush block failed: {err}");
+        }
+        self.send_safety_off(false).await;
+    }
+}
+
+/// Whether a job acknowledged by `/read` was observed running.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JobStart {
+    Running,
+    Finished,
 }
 
 /// GETs the machine-type endpoint and returns the raw response body.
