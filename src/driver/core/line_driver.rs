@@ -179,6 +179,39 @@ impl PendingStore {
     }
 }
 
+/// A written command whose acknowledgement is still pending.
+///
+/// Dropping it removes the pending entry, so an abandoned wait
+/// (e.g. the Marlin handshake stops probing because the device
+/// already spoke) cannot leave a stale entry that swallows a later
+/// acknowledgement.
+pub(crate) struct PendingAck<'a> {
+    store: &'a PendingStore,
+    pending: Arc<PendingCmd>,
+}
+
+impl Drop for PendingAck<'_> {
+    fn drop(&mut self) {
+        self.store.remove(&self.pending);
+    }
+}
+
+impl PendingAck<'_> {
+    /// Wait for the acknowledgement under *timeout*.
+    pub(crate) async fn wait(
+        &self,
+        timeout: Duration,
+    ) -> Result<Vec<String>, DriverError> {
+        match tokio::time::timeout(timeout, self.pending.finished.wait()).await
+        {
+            Ok(()) => Ok(self.pending.lines()),
+            Err(_) => {
+                Err(DriverError::Timeout("operation timed out".to_string()))
+            }
+        }
+    }
+}
+
 /// The state bundle shared by every ping-pong session.  A session
 /// struct embeds one and hands a reference to it back from
 /// [`PingPongDriver::base`]; the bundle's methods carry everything
@@ -352,9 +385,9 @@ impl LineDriverBase {
         self.events.connection_status(status, message);
     }
 
-    /// The shared tail of every ping-pong: enqueue the pending
-    /// acknowledgement, write the command, await its acknowledgement
-    /// under *timeout*, then drop the entry.  A session's
+    /// The shared tail of every ping-pong: write the command with
+    /// its pending acknowledgement registered, then await the
+    /// acknowledgement under *timeout*.  A session's
     /// [`PingPongDriver::ping_pong`] wraps this with its protocol
     /// specifics (serialization, handshake gates).
     pub async fn await_ack(
@@ -362,26 +395,30 @@ impl LineDriverBase {
         command: &str,
         timeout: Duration,
     ) -> Result<Vec<String>, DriverError> {
+        let ack = self.start_ack(command).await?;
+        ack.wait(timeout).await
+    }
+
+    /// Write *command* and register its pending acknowledgement,
+    /// returning a handle that removes the entry when dropped.  The
+    /// write completes before the handle is handed out, so a caller
+    /// that abandons the wait can never leave a partial line on the
+    /// wire.
+    pub(crate) async fn start_ack(
+        &self,
+        command: &str,
+    ) -> Result<PendingAck<'_>, DriverError> {
         let pending = Arc::new(PendingCmd::new());
         self.pending.enqueue(pending.clone());
+        let ack = PendingAck {
+            store: &self.pending,
+            pending,
+        };
         self.events.raw_tx(command);
-        let result = async {
-            self.transport
-                .write(format!("{command}\n").as_bytes())
-                .await?;
-            match tokio::time::timeout(timeout, pending.finished.wait()).await {
-                Ok(()) => Ok(()),
-                Err(_) => {
-                    Err(DriverError::Timeout("operation timed out".to_string()))
-                }
-            }
-        }
-        .await;
-        self.pending.remove(&pending);
-        match result {
-            Ok(()) => Ok(pending.lines()),
-            Err(err) => Err(err),
-        }
+        self.transport
+            .write(format!("{command}\n").as_bytes())
+            .await?;
+        Ok(ack)
     }
 
     /// Stop the session: shut the keep-running flag off, resolve the

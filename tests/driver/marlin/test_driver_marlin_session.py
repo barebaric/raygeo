@@ -149,6 +149,49 @@ class TestHandshake:
         assert session.state is not None
         await session.disconnect()
 
+    async def test_banner_during_probe_connects_immediately(
+        self, mock, events
+    ):
+        # A banner without a trailing `ok` never acknowledges the
+        # handshake's M115 probe.  The banner still proves the port
+        # is live, so the handshake must connect on it instead of
+        # waiting out the probe's acknowledgement timeout.
+        session = make_marlin_session(
+            mock,
+            events,
+            config={
+                "status_poll_interval": 60.0,
+                "handshake_timeout": 5.0,
+                "handshake_poll_interval": 0.02,
+                "connect_settle": 0.02,
+            },
+        )
+        await session.connect()
+        await wait_until(lambda: mock.is_connected)
+        await wait_until(
+            lambda: any(chunk.startswith(b"M115") for chunk in mock.sent()),
+            timeout=5,
+        )
+        mock.push(b"start\r\nMarlin 2.1.2\r\n")
+        await events.wait_for(
+            DriverEvent.ConnectionStatusChanged,
+            lambda event: event.status == "CONNECTED",
+            # The probe's ack timeout is 2s; connecting on the
+            # banner must not wait for it.
+            timeout=1.5,
+        )
+        # The abandoned probe must not swallow the next command's
+        # acknowledgement.
+        command = asyncio.ensure_future(
+            session.execute_interactive_command("M211")
+        )
+        await wait_until(
+            lambda: any(chunk.startswith(b"M211") for chunk in mock.sent())
+        )
+        mock.push(b"ok\r\n")
+        assert await asyncio.wait_for(command, 3) == []
+        await session.disconnect()
+
 
 class TestPositionReports:
     async def test_m114_updates_state(self, mock, events):
