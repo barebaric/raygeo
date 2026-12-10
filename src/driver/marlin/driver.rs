@@ -160,7 +160,13 @@ impl MarlinSerialDriver {
         loop {
             tokio::select! {
                 _ = self.base.handshake_received.wait() => return true,
-                _ = tokio::time::sleep_until(deadline) => return false,
+                _ = tokio::time::sleep_until(deadline) => {
+                    // Output may have arrived while a probe was in
+                    // flight and was only observed once its
+                    // acknowledgement timed out.  The deadline must
+                    // not discard a device that already spoke.
+                    return self.base.handshake_received.is_set();
+                }
                 _ = tokio::time::sleep_until(next_probe) => {
                     if self.base.transport.is_open() {
                         let remaining = deadline.saturating_duration_since(
@@ -168,7 +174,20 @@ impl MarlinSerialDriver {
                         );
                         let ack_timeout =
                             remaining.min(secs(HANDSHAKE_PROBE_ACK_TIMEOUT));
-                        let _ = self.base.await_ack("M115", ack_timeout).await;
+                        // A banner without a trailing `ok` never
+                        // acknowledges the probe, so waiting out the
+                        // ack timeout would delay the handshake until
+                        // the deadline and race it.  Device output is
+                        // proof of life on its own: stop probing as
+                        // soon as any line arrives.
+                        if let Ok(ack) = self.base.start_ack("M115").await {
+                            tokio::select! {
+                                _ = self.base.handshake_received.wait() => {
+                                    return true;
+                                }
+                                _ = ack.wait(ack_timeout) => {}
+                            }
+                        }
                     }
                     next_probe = tokio::time::Instant::now()
                         + secs(self.config.handshake_poll_interval);
