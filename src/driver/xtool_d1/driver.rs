@@ -795,8 +795,17 @@ impl XtoolNetworkDriver {
     /// An IDLE event is verified against the machine's working state
     /// so a stale event cannot end the job, and the state is polled
     /// as a fallback for firmware that stops sending events.
+    ///
+    /// A poll answer only ends the job when it is corroborated: the
+    /// machine was seen working and now is not (`running_seen`), or
+    /// — on firmware without a working state — the WebSocket IDLE
+    /// itself. An uncorroborated IDLE (a stale event next to a
+    /// failed poll, say) may not end the job before it has survived
+    /// `job_settle_grace`, mirroring [`Self::await_job_start`].
     async fn wait_job_finished(&self) -> Result<(), DriverError> {
         let mut running_seen = false;
+        let mut endpoint_seen = false;
+        let mut idle_since: Option<Instant> = None;
         loop {
             if self.is_cancelled.load(Ordering::SeqCst) {
                 return Ok(());
@@ -811,16 +820,38 @@ impl XtoolNetworkDriver {
                 self.settled.clear();
             }
             match self.query_working().await {
-                Some(true) => running_seen = true,
+                Some(true) => {
+                    endpoint_seen = true;
+                    running_seen = true;
+                    idle_since = None;
+                }
                 Some(false) => {
-                    if running_seen || idle {
+                    endpoint_seen = true;
+                    if running_seen {
                         return Ok(());
+                    }
+                    if idle && idle_since.is_none() {
+                        idle_since = Some(Instant::now());
                     }
                 }
                 None => {
-                    if idle {
-                        return Ok(());
+                    if !endpoint_seen {
+                        // No working state available: the IDLE event
+                        // is the only completion signal there is.
+                        if idle {
+                            return Ok(());
+                        }
+                    } else if idle && idle_since.is_none() {
+                        // A single failed poll is not evidence that
+                        // the job ended.
+                        idle_since = Some(Instant::now());
                     }
+                }
+            }
+            if let Some(since) = idle_since {
+                let grace = XtoolConfig::secs(self.config.job_settle_grace);
+                if since.elapsed() >= grace {
+                    return Ok(());
                 }
             }
             let settled = self.settled.wait();

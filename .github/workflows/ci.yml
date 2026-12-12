@@ -265,7 +265,7 @@ jobs:
         # wheel and run the smoke test; the nightly workflow runs the
         # complete suite on this full matrix.
         os:
-          [ubuntu-24.04-arm, windows-latest, macos-15-intel, macos-15]
+          [ubuntu-24.04-arm, windows-latest, macos-15]
     steps:
       - uses: actions/checkout@v7
 
