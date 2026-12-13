@@ -1,7 +1,7 @@
 # raygeo
 
 [![PyPI](https://img.shields.io/pypi/v/raygeo.svg)](https://pypi.org/project/raygeo/)
-[![CI](https://github.com/barebaric/raygeo/actions/workflows/ci.yml/badge.svg)](https://github.com/barebaric/raygeo/actions/workflows/ci.yml)
+[![CI](https://github.com/rayforge-org/raygeo/actions/workflows/ci.yml/badge.svg)](https://github.com/rayforge-org/raygeo/actions/workflows/ci.yml)
 
 A high-performance 2D/3D geometry and CAM library for Python, with
 native machine drivers, built in Rust with PyO3.
