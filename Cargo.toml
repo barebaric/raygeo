@@ -101,7 +101,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 fontdb = "0.24"
 futures-util = { version = "0.3", features = ["sink"], optional = true }
 glam = { version = "0.34", features = ["serde"] }
-if-addrs = { version = "0.15", optional = true }
+if-addrs = { version = "0.16", optional = true }
 libc = "0.2"
 libm = "0.2"
 lopdf = { version = "0.48", default-features = false }
