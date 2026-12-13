@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Proc macro that instruments functions with raygeo's profiling guard"
 license = "MIT"
-repository = "https://github.com/barebaric/raygeo"
+repository = "https://github.com/rayforge-org/raygeo"
 
 [lib]
 proc-macro = true

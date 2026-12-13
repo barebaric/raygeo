@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2021"
 description = "Geometry, toolpath and machine-control infrastructure with Python bindings"
 license = "MIT"
-repository = "https://github.com/barebaric/raygeo"
+repository = "https://github.com/rayforge-org/raygeo"
 # The generated API docs (with their PNG galleries) push the package over
 # crates.io's 10 MB upload limit; they stay on the website instead.
 exclude = ["docs"]
