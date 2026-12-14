@@ -20,6 +20,7 @@ import base64
 import hashlib
 import json
 import re
+import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -319,15 +320,18 @@ class XtoolEmulator:
             if self.emit_job_working_event:
                 self._broadcast("ok:WORKING_ONLINE")
             remaining = self.job_duration
+            last = time.monotonic()
             while remaining > 0:
                 await asyncio.sleep(0.01)
+                now = time.monotonic()
                 if self._job_stopped:
                     self._job_stopped = False
                     self._broadcast("WORK_STOPPED")
                     self._broadcast("ok:IDLE")
                     return
                 if not self._job_paused:
-                    remaining -= 0.01
+                    remaining -= now - last
+                last = now
             self._job_paused = False
             self._broadcast("ok:IDLE")
 
