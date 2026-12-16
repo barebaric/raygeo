@@ -155,8 +155,10 @@ class TestConnection:
 class TestCommands:
     async def test_interactive_command(self, rig):
         session, emulator, _ = rig
+        first_new_command = len(emulator.commands)
         await session.execute_interactive_command("M5")
-        assert emulator.commands[-1] == "M5"
+        # Status polls ("?") can interleave with the interactive command.
+        assert "M5" in emulator.commands[first_new_command:]
 
     async def test_hold_and_resume(self, rig):
         session, emulator, _ = rig
