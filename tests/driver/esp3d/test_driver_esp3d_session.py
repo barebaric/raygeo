@@ -155,8 +155,10 @@ class TestConnection:
 class TestCommands:
     async def test_interactive_command(self, rig):
         session, emulator, _ = rig
+        first_new_command = len(emulator.commands)
         await session.execute_interactive_command("M5")
-        assert emulator.commands[-1] == "M5"
+        # Status polls ("?") can interleave with the interactive command.
+        assert "M5" in emulator.commands[first_new_command:]
 
     async def test_hold_and_resume(self, rig):
         session, emulator, _ = rig
@@ -215,8 +217,9 @@ class TestStateAndSettings:
 
     async def test_set_wcs_offset_uses_dialect(self, rig):
         session, emulator, _ = rig
+        first_new_command = len(emulator.commands)
         await session.set_wcs_offset("G55", 1.0, 2.0, None)
-        assert emulator.commands[-1] == "G10 L2 P2 X1.0 Y2.0"
+        assert "G10 L2 P2 X1.0 Y2.0" in emulator.commands[first_new_command:]
 
 
 class TestJobs:
