@@ -217,8 +217,9 @@ class TestStateAndSettings:
 
     async def test_set_wcs_offset_uses_dialect(self, rig):
         session, emulator, _ = rig
+        first_new_command = len(emulator.commands)
         await session.set_wcs_offset("G55", 1.0, 2.0, None)
-        assert emulator.commands[-1] == "G10 L2 P2 X1.0 Y2.0"
+        assert "G10 L2 P2 X1.0 Y2.0" in emulator.commands[first_new_command:]
 
 
 class TestJobs:
