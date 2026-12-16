@@ -108,8 +108,12 @@ class OctoPrintEmulator:
         require_auth=True,
         path_prefix="/",
         framed_ws=False,
+        websocket=True,
     ):
         self.api_key = api_key
+        # False refuses the WebSocket upgrade, as a proxy might, so
+        # the session falls back to REST polling.
+        self.websocket = websocket
         self.path_prefix = _normalize_path_prefix(path_prefix)
         self.framed_ws = framed_ws
         self.version = dict(DEFAULT_VERSION)
@@ -131,20 +135,24 @@ class OctoPrintEmulator:
         self._ws_clients: list = []
         self._job_task: asyncio.Task | None = None
 
-    async def start(self):
+    async def start(self, port: int = 0):
+        """Starts serving; pass the previous :attr:`http_port` to
+        simulate a server restart."""
         self._server = await asyncio.start_server(
-            self._handle_connection, "127.0.0.1", 0
+            self._handle_connection, "127.0.0.1", port
         )
         self.http_port = self._server.sockets[0].getsockname()[1]
 
     async def stop(self):
+        # Close the sockets first: wait_closed() waits for open
+        # connections, so a live WebSocket would otherwise block it.
+        for writer in list(self._ws_clients):
+            writer.close()
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
         if self._job_task is not None:
             self._job_task.cancel()
-        for writer in list(self._ws_clients):
-            writer.close()
 
     # -- test-facing state changes -----------------------------------
 
@@ -219,9 +227,12 @@ class OctoPrintEmulator:
         if headers.get("upgrade", "").lower() == "websocket":
             target = headers["__request_line__"].split(" ")[1]
             path = target.split("?", 1)[0]
-            if self.path_prefix and not (
-                path == self.path_prefix
-                or path.startswith(self.path_prefix + "/")
+            if not self.websocket or (
+                self.path_prefix
+                and not (
+                    path == self.path_prefix
+                    or path.startswith(self.path_prefix + "/")
+                )
             ):
                 writer.write(
                     b"HTTP/1.1 404 Not Found\r\n"

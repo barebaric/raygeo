@@ -387,12 +387,27 @@ impl OctoPrintDriver {
                         TransportStatus::Connected,
                         None,
                     );
+                    // A job may have ended while the connection was
+                    // down; its terminal event went with the old
+                    // socket.
+                    if self.job_running.load(Ordering::SeqCst) {
+                        self.poll_job_state().await;
+                    }
                     // The WebSocket carries push updates; when it
-                    // cannot be established (proxy, path, older
-                    // server), fall back to REST polling.
-                    let core = self.clone();
-                    match core.run_websocket().await {
-                        Ok(()) => {}
+                    // cannot be opened (proxy, path, older server),
+                    // fall back to REST polling. Losing an open socket
+                    // is a lost connection: reconnect below, so a
+                    // server restart does not leave us polling.
+                    match self.open_websocket().await {
+                        Ok(ws) => {
+                            let core = self.clone();
+                            if let Err(err) = core.run_websocket(ws).await {
+                                self.update_connection_status(
+                                    TransportStatus::Error,
+                                    Some(&err.to_string()),
+                                );
+                            }
+                        }
                         Err(err) => {
                             log_crate::info!(
                                 "WebSocket unavailable, using polling: \
@@ -421,7 +436,7 @@ impl OctoPrintDriver {
         }
     }
 
-    async fn run_websocket(self: Arc<Self>) -> Result<(), DriverError> {
+    async fn open_websocket(&self) -> Result<WsClient, DriverError> {
         let ws_path = format!("{}/sockjs/websocket", self.config.path_prefix);
         let mut ws = WsClient::connect_path(
             &self.config.host,
@@ -446,7 +461,13 @@ impl OctoPrintDriver {
                 ws.send_text(&message.to_string()).await?;
             }
         }
+        Ok(ws)
+    }
 
+    async fn run_websocket(
+        self: Arc<Self>,
+        mut ws: WsClient,
+    ) -> Result<(), DriverError> {
         loop {
             if !self.keep_running.load(Ordering::SeqCst) {
                 return Ok(());
@@ -464,20 +485,30 @@ impl OctoPrintDriver {
     }
 
     async fn run_polling(self: Arc<Self>) -> Result<(), DriverError> {
+        let mut failing = false;
         while self.keep_running.load(Ordering::SeqCst) {
             match self
                 .api_request("GET", "/api/printer?exclude=temperature,sd", None)
                 .await
             {
-                Ok(Some(data)) => {
-                    if let Some(state) = data.get("state") {
+                Ok(data) => {
+                    if failing {
+                        failing = false;
+                        self.update_connection_status(
+                            TransportStatus::Connected,
+                            None,
+                        );
+                    }
+                    if let Some(state) =
+                        data.as_ref().and_then(|d| d.get("state"))
+                    {
                         self.update_state_from_octoprint(state);
                     }
                 }
-                Ok(None) => {}
                 Err(err) => match err {
                     DriverError::Device(message)
                     | DriverError::Connection(message) => {
+                        failing = true;
                         self.update_connection_status(
                             TransportStatus::Error,
                             Some(&message),
@@ -511,7 +542,7 @@ impl OctoPrintDriver {
             job_state,
             "Printing" | "Pausing" | "Paused" | "Cancelling" | "Starting"
         ) {
-            self.finish_job(job_state.contains("Error"));
+            self.finish_job(!job_state.contains("Error"));
         }
     }
 
