@@ -138,6 +138,74 @@ class TestConnection:
         auth = json.loads(emulator.ws_messages[0])
         assert auth == {"auth": "rayforge:emulator-session-key"}
 
+    async def test_reconnects_after_server_restart(self, rig):
+        # A restarting OctoPrint (e.g. after a printer power cycle)
+        # must not leave the session in ERROR, nor on the polling
+        # fallback, once the server is back.
+        _session, emulator, events = rig
+        port = emulator.http_port
+        assert port is not None
+        await emulator.stop()
+        await events.wait_for(
+            DriverEvent.ConnectionStatusChanged,
+            lambda event: event.status == "ERROR",
+        )
+        events.events.clear()
+        emulator.ws_messages.clear()
+        await emulator.start(port=port)
+        await events.wait_for(
+            DriverEvent.ConnectionStatusChanged,
+            lambda event: event.status == "CONNECTED",
+        )
+        await wait_until(
+            lambda: any("auth" in msg for msg in emulator.ws_messages)
+        )
+
+    async def test_job_ended_during_restart_finishes(self, rig):
+        session, emulator, events = rig
+        job = asyncio.ensure_future(session.run(GCODE, {0: 0, 1: 1}, []))
+        await wait_until(lambda: session.job_running)
+        port = emulator.http_port
+        assert port is not None
+        await emulator.stop()
+        # The job ends while the session is cut off, so it never
+        # sees the PrintDone push.
+        emulator.finish_print()
+        await events.wait_for(
+            DriverEvent.ConnectionStatusChanged,
+            lambda event: event.status == "ERROR",
+        )
+        await emulator.start(port=port)
+        await asyncio.wait_for(job, timeout=5.0)
+        await events.wait_for(DriverEvent.JobFinished)
+
+    async def test_polling_recovers_after_server_restart(self, events):
+        emu = OctoPrintEmulator(websocket=False)
+        await emu.start()
+        session = make_session(events, emu)
+        try:
+            await session.connect()
+            await events.wait_for(
+                DriverEvent.ConnectionStatusChanged,
+                lambda event: event.status == "CONNECTED",
+            )
+            port = emu.http_port
+            assert port is not None
+            await emu.stop()
+            await events.wait_for(
+                DriverEvent.ConnectionStatusChanged,
+                lambda event: event.status == "ERROR",
+            )
+            events.events.clear()
+            await emu.start(port=port)
+            await events.wait_for(
+                DriverEvent.ConnectionStatusChanged,
+                lambda event: event.status == "CONNECTED",
+            )
+        finally:
+            await session.disconnect()
+            await emu.stop()
+
     async def test_state_getter_stays_responsive_during_pushes(self, rig):
         # Polling the PyO3 state getter while an event is delivered
         # must not deadlock on the GIL/state lock pair.
