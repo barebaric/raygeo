@@ -143,6 +143,14 @@ class TestConnection:
         # must not leave the session in ERROR, nor on the polling
         # fallback, once the server is back.
         _session, emulator, events = rig
+        # CONNECTED is emitted after the REST handshake, before the
+        # WebSocket is established. Wait for the socket to be fully up
+        # before killing the server: stopping mid-upgrade can close the
+        # listener while the socket is still opening, so the session
+        # never observes a dropped connection and no ERROR is emitted.
+        await wait_until(
+            lambda: any("auth" in msg for msg in emulator.ws_messages)
+        )
         port = emulator.http_port
         assert port is not None
         await emulator.stop()
