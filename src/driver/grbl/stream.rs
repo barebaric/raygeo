@@ -1473,7 +1473,7 @@ impl GrblStream {
     /// Wait for all pending acks at the end of a job, recovering
     /// from deadlocks.
     async fn drain_pending_acks(&self, timeout: Duration) {
-        while !self.flow.pending_queue().is_empty() {
+        while !self.flow.is_drained() {
             if self.job_exception.lock().unwrap().is_some()
                 || self.state.lock().unwrap().status == DeviceStatus::Alarm
             {
@@ -1492,7 +1492,7 @@ impl GrblStream {
                 break;
             }
             if idle_or_desynced {
-                if self.flow.pending_queue().is_empty() {
+                if self.flow.is_drained() {
                     log_crate::info!(
                         "Pending acks resolved during status poll."
                     );
