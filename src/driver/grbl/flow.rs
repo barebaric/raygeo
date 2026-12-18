@@ -95,6 +95,13 @@ impl FlowControl {
         self.inner.lock().unwrap().pending.clone()
     }
 
+    /// Parsing the last ACK empties the queue before handle_ok reports
+    /// progress. Only flush_notifications marks that processing complete.
+    pub(super) fn is_drained(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.pending.is_empty() && !inner.drained_since_flush
+    }
+
     /// True when *needed* more bytes would overflow the RX buffer.
     pub fn needs_space(&self, needed: usize) -> bool {
         let inner = self.inner.lock().unwrap();
@@ -360,9 +367,9 @@ impl FlowControl {
         timeout: Option<Duration>,
     ) -> Result<(), TimedOut> {
         let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
-        while !self.pending_queue().is_empty() {
+        while !self.is_drained() {
             let notified = self.pending_drained.notified();
-            if self.pending_queue().is_empty() {
+            if self.is_drained() {
                 return Ok(());
             }
             let Some(deadline) = deadline else {
@@ -371,13 +378,13 @@ impl FlowControl {
             };
             let remaining =
                 deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() && !self.pending_queue().is_empty() {
+            if remaining.is_zero() && !self.is_drained() {
                 return Err(TimedOut);
             }
             tokio::select! {
                 _ = notified => {},
                 _ = tokio::time::sleep_until(deadline) => {
-                    if self.pending_queue().is_empty() {
+                    if self.is_drained() {
                         return Ok(());
                     }
                     return Err(TimedOut);
