@@ -7,13 +7,15 @@ use crate::cnc::execution::callbacks::OpsCallbacksAdapter;
 use crate::cnc::execution::specs::{
     AggregateOutput, MachineTransformSpec, RotaryMappingSpec,
 };
+use crate::constants::EPSILON_COLLINEAR;
 use crate::geo::types::Point3D;
 use crate::ops::assembly::AssemblyOutput;
 use crate::ops::axis::Axis;
 use crate::ops::callbacks::Callbacks as _;
+use crate::ops::container::time::move_distance;
 use crate::ops::container::Ops;
 use crate::ops::transform::{TransformCtx, Transformer};
-use crate::ops::types::{MarkerCmd, MoveCmd, OpCategory};
+use crate::ops::types::{MarkerCmd, MoveCmd, OpCategory, OpNode, StateCmd};
 use crate::pipeline::cache::CacheKey;
 use crate::pipeline::completed::PipelineError;
 use crate::pipeline::compute::{Compute, ComputeCtx};
@@ -103,7 +105,8 @@ impl MachineTransformCompute {
         ops.invalidate_time_cache();
     }
 
-    fn apply_rotary_mapping(&self, ops: &mut Ops) {
+    fn apply_rotary_mapping(&self, ops: &mut Ops) -> Vec<f64> {
+        let mut surface_lengths = vec![0.0; ops.commands.len()];
         let layer_map: std::collections::HashMap<&str, &RotaryMappingSpec> =
             self.spec
                 .rotary_mappings
@@ -111,10 +114,11 @@ impl MachineTransformCompute {
                 .map(|rm| (rm.layer_uid.as_str(), rm))
                 .collect();
         if layer_map.is_empty() {
-            return;
+            return surface_lengths;
         }
 
         let mut current_layer: Option<Arc<str>> = None;
+        let mut last_original: Option<Point3D> = None;
         let mut i = 0;
         while i < ops.commands.len() {
             // Track layer markers.
@@ -135,6 +139,10 @@ impl MachineTransformCompute {
                 continue;
             }
 
+            let original_end = ops.commands[i].end_point();
+            let previous_end = last_original;
+            last_original = Some(original_end);
+
             let layer_uid = match &current_layer {
                 Some(uid) => uid.as_ref(),
                 None => {
@@ -149,6 +157,16 @@ impl MachineTransformCompute {
                     continue;
                 }
             };
+
+            if rm.replaced_axis.is_some() && rm.mm_per_rotation > 0.0 {
+                surface_lengths[i] = previous_end
+                    .and_then(|p| {
+                        ops.commands[i]
+                            .as_moving()
+                            .map(|(_, cmd)| move_distance(cmd, p, original_end))
+                    })
+                    .unwrap_or(0.0);
+            }
 
             // Snapshot extra_axes before the mutable borrow.
             let mut ea_vec: Vec<(Axis, f64)> = ops.commands[i]
@@ -225,9 +243,10 @@ impl MachineTransformCompute {
         }
 
         ops.invalidate_time_cache();
+        surface_lengths
     }
 
-    fn apply_axis_replacement(&self, ops: &mut Ops) {
+    fn apply_axis_replacement(&self, ops: &mut Ops, surface_lengths: &[f64]) {
         let layer_map: std::collections::HashMap<&str, &RotaryMappingSpec> =
             self.spec
                 .rotary_mappings
@@ -240,14 +259,34 @@ impl MachineTransformCompute {
         }
 
         let mut current_layer: Option<Arc<str>> = None;
+        let mut current_feed: Option<i32> = None;
+        let mut last_final: Option<Point3D> = None;
+        let mut compensated_feed_active = false;
+        let mut insertions: Vec<(usize, i32)> = Vec::new();
         let mut i = 0;
         while i < ops.commands.len() {
+            if let OpCategory::State(StateCmd::SetFeedRate(feed)) =
+                &ops.commands[i].category
+            {
+                current_feed = Some(*feed);
+                compensated_feed_active = false;
+            }
+
             if let OpCategory::Marker(cmd) = &ops.commands[i].category {
                 match cmd {
                     MarkerCmd::LayerStart(uid) => {
-                        current_layer = Some(uid.clone())
+                        current_layer = Some(uid.clone());
+                        compensated_feed_active = false;
                     }
-                    MarkerCmd::LayerEnd(_) => current_layer = None,
+                    MarkerCmd::LayerEnd(_) => {
+                        if compensated_feed_active {
+                            if let Some(feed) = current_feed {
+                                insertions.push((i + 1, feed));
+                            }
+                        }
+                        current_layer = None;
+                        compensated_feed_active = false;
+                    }
                     _ => {}
                 }
                 i += 1;
@@ -259,9 +298,11 @@ impl MachineTransformCompute {
                 continue;
             }
 
+            let command_end = ops.commands[i].end_point();
             let layer_uid = match &current_layer {
                 Some(uid) => uid.as_ref(),
                 None => {
+                    last_final = Some(command_end);
                     i += 1;
                     continue;
                 }
@@ -269,6 +310,7 @@ impl MachineTransformCompute {
             let rm = match layer_map.get(layer_uid) {
                 Some(rm) => rm,
                 None => {
+                    last_final = Some(command_end);
                     i += 1;
                     continue;
                 }
@@ -284,6 +326,7 @@ impl MachineTransformCompute {
                 });
 
             let Some(degrees) = degrees else {
+                last_final = Some(command_end);
                 i += 1;
                 continue;
             };
@@ -372,7 +415,50 @@ impl MachineTransformCompute {
                 ops.cmds_mut()[i].set_extra_axes(Arc::from(ea_vec));
             }
 
+            let final_end = ops.commands[i].end_point();
+            let previous_final = last_final.unwrap_or(final_end);
+            let final_length = ops.commands[i]
+                .as_moving()
+                .map(|(_, cmd)| move_distance(cmd, previous_final, final_end))
+                .unwrap_or(0.0);
+            let surface_length = surface_lengths.get(i).copied().unwrap_or(0.0);
+            let is_rapid = matches!(
+                ops.commands[i].category,
+                OpCategory::Moving {
+                    cmd: MoveCmd::MoveTo,
+                    ..
+                }
+            );
+
+            if !is_rapid
+                && rm.mm_per_rotation > 0.0
+                && surface_length > EPSILON_COLLINEAR
+                && final_length > EPSILON_COLLINEAR
+                && final_length.is_finite()
+                && surface_length.is_finite()
+            {
+                if let Some(feed) = current_feed {
+                    let factor = final_length / surface_length;
+                    if factor.is_finite() && factor > 0.0 {
+                        let compensated_feed =
+                            (feed as f64 * factor).round() as i32;
+                        if compensated_feed != feed {
+                            insertions.push((i, compensated_feed));
+                            compensated_feed_active = true;
+                        }
+                    }
+                }
+            }
+
+            last_final = Some(final_end);
             i += 1;
+        }
+
+        insertions.sort_by_key(|(position, _)| std::cmp::Reverse(*position));
+        let cmds = ops.cmds_mut();
+        for (position, feed) in insertions {
+            let position = position.min(cmds.len());
+            cmds.insert(position, OpNode::set_feed_rate(feed));
         }
 
         ops.invalidate_time_cache();
@@ -415,7 +501,7 @@ impl Compute for MachineTransformCompute {
         }
 
         // 2. Per-layer rotary mapping (Y→degrees, world-space).
-        self.apply_rotary_mapping(&mut ops);
+        let surface_lengths = self.apply_rotary_mapping(&mut ops);
 
         // 3. World→machine + WCS + Z-flip.
         let w2m = array_to_dmat4(&self.spec.world_to_machine);
@@ -471,7 +557,7 @@ impl Compute for MachineTransformCompute {
         }
 
         // 4. AXIS_REPLACEMENT degrees→mm (per-layer, machine-space).
-        self.apply_axis_replacement(&mut ops);
+        self.apply_axis_replacement(&mut ops, &surface_lengths);
 
         // 5. Post-transformers (per-layer/default, machine-space).
         self.apply_post_transformers(ctx, &mut ops);
@@ -613,5 +699,97 @@ fn set_axis_value(end: &mut Point3D, axis: &str, value: f64) {
         // Python KinematicMapping.degrees_to_mm_pass behaviour
         // where _AXIS_TO_INDEX.get(non_xyz, 1) defaults to index 1 (Y).
         _ => end.y = value,
+    }
+}
+
+#[cfg(test)]
+mod rotary_feed_tests {
+    use super::MachineTransformCompute;
+    use crate::cnc::execution::specs::{
+        MachineTransformSpec, RotaryMappingSpec,
+    };
+    use crate::ops::container::Ops;
+    use crate::ops::types::{MarkerCmd, MoveCmd, OpCategory, OpNode, StateCmd};
+
+    fn test_spec() -> MachineTransformSpec {
+        MachineTransformSpec {
+            source_key: "test".to_string(),
+            linearize_curves: false,
+            world_to_machine: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            default_wcs_offset: [0.0, 0.0, 0.0],
+            layer_wcs_offsets: vec![],
+            reverse_z: false,
+            rotary_mappings: vec![RotaryMappingSpec {
+                layer_uid: "layer".to_string(),
+                diameter: 40.0,
+                gear_ratio: 1.0,
+                reverse: false,
+                axis_position_3d: [0.0, 0.0, 0.0],
+                cylinder_dir: [1.0, 0.0, 0.0],
+                rotary_axis: "Y".to_string(),
+                replaced_axis: Some("Y".to_string()),
+                mm_per_rotation: 40.0,
+            }],
+            default_transformers: vec![],
+            layer_transformers: vec![],
+        }
+    }
+
+    #[test]
+    fn replacement_feed_scales_with_rotary_surface_distance() {
+        let mut ops = Ops::new();
+        {
+            let cmds = ops.cmds_mut();
+            cmds.push(OpNode {
+                category: OpCategory::Marker(MarkerCmd::LayerStart(
+                    "layer".into(),
+                )),
+                state: None,
+                extra_axes: None,
+            });
+            cmds.push(OpNode::set_feed_rate(1000));
+            cmds.push(OpNode::move_to(0.0, 0.0, 0.0, None));
+            cmds.push(OpNode::line_to(0.0, 10.0, 0.0, None));
+            cmds.push(OpNode {
+                category: OpCategory::Marker(MarkerCmd::LayerEnd(
+                    "layer".into(),
+                )),
+                state: None,
+                extra_axes: None,
+            });
+        }
+
+        let compute = MachineTransformCompute { spec: test_spec() };
+        let surface_lengths = compute.apply_rotary_mapping(&mut ops);
+        compute.apply_axis_replacement(&mut ops, &surface_lengths);
+
+        let feeds: Vec<i32> = ops
+            .commands
+            .iter()
+            .filter_map(|node| match &node.category {
+                OpCategory::State(StateCmd::SetFeedRate(feed)) => Some(*feed),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(feeds, vec![1000, 318, 1000]);
+
+        let line_y = ops
+            .commands
+            .iter()
+            .find_map(|node| match &node.category {
+                OpCategory::Moving {
+                    end,
+                    cmd: MoveCmd::LineTo,
+                } => Some(end.y),
+                _ => None,
+            })
+            .expect("line move");
+        let expected_y = 10.0 * 40.0 / (std::f64::consts::PI * 40.0);
+        assert!((line_y - expected_y).abs() < 1e-6);
     }
 }
