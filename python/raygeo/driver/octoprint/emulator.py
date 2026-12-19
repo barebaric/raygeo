@@ -127,9 +127,6 @@ class OctoPrintEmulator:
         self.commands: list[dict] = []
         self.uploaded: list[bytes] = []
         self.ws_messages: list[str] = []
-        # Every received request line as ``(method, target)``, with the
-        # target keeping its query string. Includes WebSocket upgrades.
-        self.requests: list[tuple[str, str]] = []
         self.job_active = False
         self.job_completion: float | None = None
         self.fail_next_upload = False
@@ -224,11 +221,9 @@ class OctoPrintEmulator:
             writer.close()
             return
         headers = _parse_headers(header_lines)
-        request_text = request_line.decode("utf-8", errors="replace")
-        headers["__request_line__"] = request_text
-        parts = request_text.split(" ")
-        if len(parts) >= 2:
-            self.requests.append((parts[0], parts[1]))
+        headers["__request_line__"] = request_line.decode(
+            "utf-8", errors="replace"
+        )
         if headers.get("upgrade", "").lower() == "websocket":
             target = headers["__request_line__"].split(" ")[1]
             path = target.split("?", 1)[0]

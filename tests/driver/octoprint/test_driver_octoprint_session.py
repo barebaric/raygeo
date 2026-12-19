@@ -197,20 +197,6 @@ class TestConnection:
                 DriverEvent.ConnectionStatusChanged,
                 lambda event: event.status == "CONNECTED",
             )
-            # CONNECTED is emitted after the REST handshake, before the
-            # WebSocket upgrade is attempted. The socket is refused
-            # here, so wait for the fallback to REST polling to settle
-            # before killing the server. Stopping mid-upgrade can orphan
-            # the half-open connection on Windows, so the dropped
-            # connection is never observed and no ERROR fires within the
-            # timeout (the run records only CONNECTING and CONNECTED).
-            await wait_until(
-                lambda: any(
-                    method == "GET"
-                    and target.split("?", 1)[0] == "/api/printer"
-                    for method, target in emu.requests
-                )
-            )
             port = emu.http_port
             assert port is not None
             await emu.stop()
