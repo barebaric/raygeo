@@ -506,8 +506,16 @@ impl OctoPrintDriver {
                     }
                 }
                 Err(err) => match err {
+                    // A timeout reaching the device is a lost
+                    // connection just like a refused or reset socket,
+                    // so report it and keep retrying: a restarted server
+                    // then recovers to CONNECTED. The catch-all must not
+                    // absorb `DriverError::Timeout`; doing so left the
+                    // session silently CONNECTED, emitting no ERROR and
+                    // never reconnecting when the server died mid-poll.
                     DriverError::Device(message)
-                    | DriverError::Connection(message) => {
+                    | DriverError::Connection(message)
+                    | DriverError::Timeout(message) => {
                         failing = true;
                         self.update_connection_status(
                             TransportStatus::Error,
