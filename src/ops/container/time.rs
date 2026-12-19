@@ -277,7 +277,11 @@ fn command_duration(
     }
 }
 
-fn move_distance(cmd: &MoveCmd, last_point: Point3D, end: Point3D) -> f64 {
+pub(crate) fn move_distance(
+    cmd: &MoveCmd,
+    last_point: Point3D,
+    end: Point3D,
+) -> f64 {
     match cmd {
         MoveCmd::ArcTo(data) => get_arc_length(
             Point::new(last_point.x, last_point.y),
