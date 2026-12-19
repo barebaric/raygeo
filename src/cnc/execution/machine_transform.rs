@@ -8,6 +8,7 @@ use crate::cnc::execution::specs::{
     AggregateOutput, MachineTransformSpec, RotaryMappingSpec,
 };
 use crate::constants::EPSILON_COLLINEAR;
+use crate::geo::shape::arc::linearize_arc;
 use crate::geo::types::Point3D;
 use crate::ops::assembly::AssemblyOutput;
 use crate::ops::axis::Axis;
@@ -19,6 +20,12 @@ use crate::ops::types::{MarkerCmd, MoveCmd, OpCategory, OpNode, StateCmd};
 use crate::pipeline::cache::CacheKey;
 use crate::pipeline::completed::PipelineError;
 use crate::pipeline::compute::{Compute, ComputeCtx};
+
+/// Maximum deviation (mm) of a chord from the arc it stands in for
+/// when a replacement-layer arc is split into straight segments.
+/// Matches the tolerance used by the affine transform's arc
+/// linearization.
+const ARC_SPLIT_SAG: f64 = 0.1;
 
 pub struct MachineTransformCompute {
     pub spec: MachineTransformSpec,
@@ -105,363 +112,216 @@ impl MachineTransformCompute {
         ops.invalidate_time_cache();
     }
 
+    /// Map every rotary layer's moves onto the rotary axis: the
+    /// surface Y distance becomes degrees on the rotary extra axis
+    /// and the endpoint Y becomes the cylinder-axis position, with
+    /// the replaced axis zeroed for axis-replacement layers.
+    ///
+    /// Returns the surface length of every command, index-aligned
+    /// with the resulting command list: the XY distance the move
+    /// covers on the cylinder before mapping, or 0.0 for everything
+    /// that does not carry a compensable surface distance.
+    /// [`Self::apply_axis_replacement`] consumes these lengths to
+    /// scale feeds; the two passes are separated by the
+    /// world→machine and WCS transforms, so the alignment is only
+    /// valid while no step in between has changed the command count.
     fn apply_rotary_mapping(&self, ops: &mut Ops) -> Vec<f64> {
-        let mut surface_lengths = vec![0.0; ops.commands.len()];
-        let layer_map: std::collections::HashMap<&str, &RotaryMappingSpec> =
-            self.spec
-                .rotary_mappings
-                .iter()
-                .map(|rm| (rm.layer_uid.as_str(), rm))
-                .collect();
+        let layer_map = self.rotary_specs();
         if layer_map.is_empty() {
-            return surface_lengths;
+            return Vec::new();
         }
 
+        let old = std::mem::take(ops.cmds_mut());
+        let mut out: Vec<OpNode> = Vec::with_capacity(old.len());
+        let mut lengths: Vec<f64> = Vec::with_capacity(old.len());
         let mut current_layer: Option<Arc<str>> = None;
-        let mut last_original: Option<Point3D> = None;
-        let mut i = 0;
-        while i < ops.commands.len() {
-            // Track layer markers.
-            if let OpCategory::Marker(cmd) = &ops.commands[i].category {
-                match cmd {
-                    MarkerCmd::LayerStart(uid) => {
-                        current_layer = Some(uid.clone())
-                    }
-                    MarkerCmd::LayerEnd(_) => current_layer = None,
-                    _ => {}
-                }
-                i += 1;
+        // The stream is assumed to start at the origin — the same
+        // model the time estimator uses — so a layer that opens with
+        // a cut move is still measured.
+        let mut previous = Point3D::new(0.0, 0.0, 0.0);
+        for node in old {
+            if advance_layer(&node.category, &mut current_layer) {
+                lengths.push(0.0);
+                out.push(node);
                 continue;
             }
-
-            if !ops.commands[i].is_moving() {
-                i += 1;
+            if !node.is_moving() {
+                lengths.push(0.0);
+                out.push(node);
                 continue;
             }
-
-            let original_end = ops.commands[i].end_point();
-            let previous_end = last_original;
-            last_original = Some(original_end);
-
-            let layer_uid = match &current_layer {
-                Some(uid) => uid.as_ref(),
-                None => {
-                    i += 1;
-                    continue;
-                }
+            let rm =
+                current_layer.as_deref().and_then(|uid| layer_map.get(uid));
+            let Some(rm) = rm else {
+                previous = node.end_point();
+                lengths.push(0.0);
+                out.push(node);
+                continue;
             };
-            let rm = match layer_map.get(layer_uid) {
-                Some(rm) => rm,
-                None => {
-                    i += 1;
-                    continue;
-                }
-            };
-
-            if rm.replaced_axis.is_some() && rm.mm_per_rotation > 0.0 {
-                surface_lengths[i] = previous_end
-                    .and_then(|p| {
-                        ops.commands[i]
-                            .as_moving()
-                            .map(|(_, cmd)| move_distance(cmd, p, original_end))
-                    })
-                    .unwrap_or(0.0);
-            }
-
-            // Snapshot extra_axes before the mutable borrow.
-            let mut ea_vec: Vec<(Axis, f64)> = ops.commands[i]
-                .extra_axes()
-                .map(|ea| ea.to_vec())
-                .unwrap_or_default();
-            let rotary_axis =
-                Axis::from_str_name(&rm.rotary_axis).unwrap_or(Axis::A);
-
-            // Mutate endpoint and control points.
-            {
-                let node = &mut ops.cmds_mut()[i];
-                if let OpCategory::Moving { end, cmd } = &mut node.category {
-                    let degrees = mu_to_degrees(
-                        end.y,
-                        rm.diameter,
-                        rm.gear_ratio,
-                        rm.reverse,
+            if let Some(ends) = arc_split_ends(&node, previous, rm) {
+                for end in ends {
+                    previous = emit_mapped_move(
+                        split_line_node(&node, end),
+                        rm,
+                        previous,
+                        &mut out,
+                        &mut lengths,
                     );
-
-                    ea_vec.retain(|(a, _)| *a != rotary_axis);
-                    ea_vec.push((rotary_axis, degrees));
-
-                    end.y = rm.axis_position_3d[1] + end.x * rm.cylinder_dir[1];
-
-                    if let Some(ref replaced) = rm.replaced_axis {
-                        zero_axis(end, replaced);
-                    }
-
-                    match cmd {
-                        MoveCmd::BezierTo(data) => {
-                            data.control1.y = mu_to_degrees(
-                                data.control1.y,
-                                rm.diameter,
-                                rm.gear_ratio,
-                                rm.reverse,
-                            );
-                            data.control2.y = mu_to_degrees(
-                                data.control2.y,
-                                rm.diameter,
-                                rm.gear_ratio,
-                                rm.reverse,
-                            );
-                        }
-                        MoveCmd::QuadraticBezierTo { control } => {
-                            control.y = mu_to_degrees(
-                                control.y,
-                                rm.diameter,
-                                rm.gear_ratio,
-                                rm.reverse,
-                            );
-                        }
-                        MoveCmd::ArcTo(data) => {
-                            data.center.y = mu_to_degrees(
-                                data.center.y,
-                                rm.diameter,
-                                rm.gear_ratio,
-                                rm.reverse,
-                            );
-                        }
-                        _ => {}
-                    }
                 }
+                continue;
             }
-
-            // Set extra_axes (mutable borrow released).
-            if ea_vec.is_empty() {
-                ops.cmds_mut()[i].clear_extra_axes();
-            } else {
-                ops.cmds_mut()[i].set_extra_axes(Arc::from(ea_vec));
-            }
-
-            i += 1;
+            previous =
+                emit_mapped_move(node, rm, previous, &mut out, &mut lengths);
         }
-
+        *ops.cmds_mut() = out;
         ops.invalidate_time_cache();
-        surface_lengths
+        lengths
     }
 
+    /// Apply the degrees→mm substitution of every axis-replacement
+    /// layer and compensate feed rates for it.
+    ///
+    /// The substitution shrinks (or grows) a move's Y command
+    /// distance by the factor
+    /// `gear_ratio * mm_per_rotation / (pi * diameter)` relative to
+    /// the surface distance recorded by
+    /// [`Self::apply_rotary_mapping`]. Without compensation the
+    /// controller would walk the shortened command distance at the
+    /// unchanged feed, so the surface speed of rotary moves would
+    /// exceed the programmed feed. Each cut move therefore gets a
+    /// feed of `feed * command_length / surface_length` (rounded,
+    /// at least 1 mm/min) emitted before the move, and the layer's
+    /// modal feed is restored at `LayerEnd`. Rapids and true
+    /// 4th-axis layers are left alone; when the surface lengths are
+    /// no longer index-aligned (a transform in between split arcs
+    /// into lines), compensation is skipped entirely rather than
+    /// fed from wrong entries.
     fn apply_axis_replacement(&self, ops: &mut Ops, surface_lengths: &[f64]) {
-        let layer_map: std::collections::HashMap<&str, &RotaryMappingSpec> =
-            self.spec
-                .rotary_mappings
-                .iter()
-                .filter(|rm| rm.replaced_axis.is_some())
-                .map(|rm| (rm.layer_uid.as_str(), rm))
-                .collect();
+        let layer_map = self.replacement_specs();
         if layer_map.is_empty() {
             return;
         }
+        let lengths = if surface_lengths.len() == ops.commands.len() {
+            Some(surface_lengths)
+        } else {
+            None
+        };
 
+        let old = std::mem::take(ops.cmds_mut());
+        let mut out: Vec<OpNode> = Vec::with_capacity(old.len());
         let mut current_layer: Option<Arc<str>> = None;
         let mut current_feed: Option<i32> = None;
-        let mut last_final: Option<Point3D> = None;
-        let mut compensated_feed_active = false;
-        let mut insertions: Vec<(usize, i32)> = Vec::new();
-        let mut i = 0;
-        while i < ops.commands.len() {
+        // The feed rate the next cut would run at: the modal feed, or
+        // whatever this pass itself has emitted most recently.
+        let mut active_feed: Option<i32> = None;
+        let mut last_final = Point3D::new(0.0, 0.0, 0.0);
+        for (i, mut node) in old.into_iter().enumerate() {
             if let OpCategory::State(StateCmd::SetFeedRate(feed)) =
-                &ops.commands[i].category
+                &node.category
             {
                 current_feed = Some(*feed);
-                compensated_feed_active = false;
-            }
-
-            if let OpCategory::Marker(cmd) = &ops.commands[i].category {
+                active_feed = Some(*feed);
+            } else if let OpCategory::Marker(cmd) = &mut node.category {
                 match cmd {
                     MarkerCmd::LayerStart(uid) => {
                         current_layer = Some(uid.clone());
-                        compensated_feed_active = false;
                     }
                     MarkerCmd::LayerEnd(_) => {
-                        if compensated_feed_active {
+                        // Restore the layer's modal feed while still
+                        // inside the span, so the restore belongs to the
+                        // layer for downstream span-based processing.
+                        if active_feed != current_feed {
                             if let Some(feed) = current_feed {
-                                insertions.push((i + 1, feed));
+                                out.push(OpNode::set_feed_rate(feed));
+                                active_feed = current_feed;
                             }
                         }
                         current_layer = None;
-                        compensated_feed_active = false;
                     }
                     _ => {}
                 }
-                i += 1;
-                continue;
-            }
-
-            if !ops.commands[i].is_moving() {
-                i += 1;
-                continue;
-            }
-
-            let command_end = ops.commands[i].end_point();
-            let layer_uid = match &current_layer {
-                Some(uid) => uid.as_ref(),
-                None => {
-                    last_final = Some(command_end);
-                    i += 1;
-                    continue;
-                }
-            };
-            let rm = match layer_map.get(layer_uid) {
-                Some(rm) => rm,
-                None => {
-                    last_final = Some(command_end);
-                    i += 1;
-                    continue;
-                }
-            };
-
-            let rotary_axis =
-                Axis::from_str_name(&rm.rotary_axis).unwrap_or(Axis::A);
-
-            // Read degrees from extra_axes before mutable borrow.
-            let degrees: Option<f64> =
-                ops.commands[i].extra_axes().and_then(|ea| {
-                    ea.iter().find(|(a, _)| *a == rotary_axis).map(|(_, v)| *v)
-                });
-
-            let Some(degrees) = degrees else {
-                last_final = Some(command_end);
-                i += 1;
-                continue;
-            };
-
-            let scaled = degrees_to_mm(degrees, rm.mm_per_rotation, rm.reverse);
-            let mut ea_vec: Vec<(Axis, f64)> = ops.commands[i]
-                .extra_axes()
-                .map(|ea| ea.to_vec())
-                .unwrap_or_default();
-
-            // Mutate endpoint and control points.
-            {
-                let node = &mut ops.cmds_mut()[i];
-                if let OpCategory::Moving { end, cmd } = &mut node.category {
-                    if let Some(ref replaced) = rm.replaced_axis {
-                        set_axis_value(end, replaced, scaled);
+            } else if node.is_moving() {
+                let is_rapid = matches!(
+                    &node.category,
+                    OpCategory::Moving {
+                        cmd: MoveCmd::MoveTo,
+                        ..
                     }
+                );
 
-                    ea_vec.retain(|(a, _)| *a != rotary_axis);
-
-                    match cmd {
-                        MoveCmd::BezierTo(data) => {
-                            if let Some(ref replaced) = rm.replaced_axis {
-                                let v1 = degrees_to_mm(
-                                    data.control1.y,
-                                    rm.mm_per_rotation,
-                                    rm.reverse,
-                                );
-                                let v2 = degrees_to_mm(
-                                    data.control2.y,
-                                    rm.mm_per_rotation,
-                                    rm.reverse,
-                                );
-                                if replaced == "Y" {
-                                    data.control1.y = v1;
-                                    data.control2.y = v2;
-                                } else {
-                                    set_axis_value(
-                                        &mut data.control1,
-                                        replaced,
-                                        v1,
-                                    );
-                                    set_axis_value(
-                                        &mut data.control2,
-                                        replaced,
-                                        v2,
-                                    );
-                                    data.control1.y = 0.0;
-                                    data.control2.y = 0.0;
-                                }
-                            }
+                let rm =
+                    current_layer.as_deref().and_then(|uid| layer_map.get(uid));
+                let mut target: Option<i32> = None;
+                if let Some(rm) = rm {
+                    let rotary_axis = rotary_axis(rm);
+                    let degrees = node.extra_axes().and_then(|ea| {
+                        ea.iter()
+                            .find(|(a, _)| *a == rotary_axis)
+                            .map(|(_, v)| *v)
+                    });
+                    if let Some(degrees) = degrees {
+                        replace_move_axes(&mut node, rm, rotary_axis, degrees);
+                        let command_length = move_length(&node, last_final);
+                        last_final = node.end_point();
+                        if !is_rapid && rm.mm_per_rotation > 0.0 {
+                            let surface_length = lengths
+                                .and_then(|l| l.get(i).copied())
+                                .unwrap_or(0.0);
+                            target = compensated_feed(
+                                current_feed,
+                                surface_length,
+                                command_length,
+                            );
                         }
-                        MoveCmd::QuadraticBezierTo { control } => {
-                            if let Some(ref replaced) = rm.replaced_axis {
-                                let v = degrees_to_mm(
-                                    control.y,
-                                    rm.mm_per_rotation,
-                                    rm.reverse,
-                                );
-                                if replaced == "Y" {
-                                    control.y = v;
-                                } else {
-                                    set_axis_value(control, replaced, v);
-                                    control.y = 0.0;
-                                }
-                            }
-                        }
-                        MoveCmd::ArcTo(data) => {
-                            if let Some(ref _replaced) = rm.replaced_axis {
-                                data.center.y = degrees_to_mm(
-                                    data.center.y,
-                                    rm.mm_per_rotation,
-                                    rm.reverse,
-                                );
-                            }
-                        }
-                        _ => {}
+                    } else {
+                        last_final = node.end_point();
                     }
+                } else {
+                    last_final = node.end_point();
                 }
-            }
 
-            // Set extra_axes (mutable borrow released).
-            if ea_vec.is_empty() {
-                ops.cmds_mut()[i].clear_extra_axes();
-            } else {
-                ops.cmds_mut()[i].set_extra_axes(Arc::from(ea_vec));
-            }
-
-            let final_end = ops.commands[i].end_point();
-            let previous_final = last_final.unwrap_or(final_end);
-            let final_length = ops.commands[i]
-                .as_moving()
-                .map(|(_, cmd)| move_distance(cmd, previous_final, final_end))
-                .unwrap_or(0.0);
-            let surface_length = surface_lengths.get(i).copied().unwrap_or(0.0);
-            let is_rapid = matches!(
-                ops.commands[i].category,
-                OpCategory::Moving {
-                    cmd: MoveCmd::MoveTo,
-                    ..
-                }
-            );
-
-            if !is_rapid
-                && rm.mm_per_rotation > 0.0
-                && surface_length > EPSILON_COLLINEAR
-                && final_length > EPSILON_COLLINEAR
-                && final_length.is_finite()
-                && surface_length.is_finite()
-            {
-                if let Some(feed) = current_feed {
-                    let factor = final_length / surface_length;
-                    if factor.is_finite() && factor > 0.0 {
-                        let compensated_feed =
-                            (feed as f64 * factor).round() as i32;
-                        if compensated_feed != feed {
-                            insertions.push((i, compensated_feed));
-                            compensated_feed_active = true;
+                // A cut runs at its compensated feed when there is
+                // one, and at the modal feed otherwise. Emit exactly
+                // the one transition node it needs (also restores the
+                // modal feed for cuts that follow a compensated span
+                // without a LayerEnd in between).
+                if !is_rapid {
+                    let effective = target.or(current_feed);
+                    if effective != active_feed {
+                        if let Some(feed) = effective {
+                            out.push(OpNode::set_feed_rate(feed));
+                            active_feed = Some(feed);
                         }
                     }
                 }
             }
-
-            last_final = Some(final_end);
-            i += 1;
+            out.push(node);
         }
-
-        insertions.sort_by_key(|(position, _)| std::cmp::Reverse(*position));
-        let cmds = ops.cmds_mut();
-        for (position, feed) in insertions {
-            let position = position.min(cmds.len());
-            cmds.insert(position, OpNode::set_feed_rate(feed));
-        }
-
+        *ops.cmds_mut() = out;
         ops.invalidate_time_cache();
+    }
+
+    /// All rotary mappings by layer uid.
+    fn rotary_specs(
+        &self,
+    ) -> std::collections::HashMap<&str, &RotaryMappingSpec> {
+        self.spec
+            .rotary_mappings
+            .iter()
+            .map(|rm| (rm.layer_uid.as_str(), rm))
+            .collect()
+    }
+
+    /// The axis-replacement subset of [`Self::rotary_specs`].
+    fn replacement_specs(
+        &self,
+    ) -> std::collections::HashMap<&str, &RotaryMappingSpec> {
+        self.spec
+            .rotary_mappings
+            .iter()
+            .filter(|rm| rm.replaced_axis.is_some())
+            .map(|rm| (rm.layer_uid.as_str(), rm))
+            .collect()
     }
 }
 
@@ -600,7 +460,298 @@ impl Compute for MachineTransformCompute {
     }
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────
+// ── Rotary mapping helpers ────────────────────────────────────────────
+
+/// Consume *category* if it is a layer marker, updating the current
+/// layer cursor. Returns whether the node was a layer marker.
+fn advance_layer(
+    category: &OpCategory,
+    current_layer: &mut Option<Arc<str>>,
+) -> bool {
+    if let OpCategory::Marker(cmd) = category {
+        match cmd {
+            MarkerCmd::LayerStart(uid) => *current_layer = Some(uid.clone()),
+            MarkerCmd::LayerEnd(_) => *current_layer = None,
+            _ => {}
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// The rotary extra axis of a mapping, defaulting to A for unknown
+/// axis names.
+fn rotary_axis(rm: &RotaryMappingSpec) -> Axis {
+    Axis::from_str_name(&rm.rotary_axis).unwrap_or(Axis::A)
+}
+
+/// Whether moves on this layer carry a surface distance that feed
+/// compensation must know about: axis replacement with a usable
+/// travel per rotation.
+fn measures_surface(rm: &RotaryMappingSpec) -> bool {
+    rm.replaced_axis.is_some() && rm.mm_per_rotation > 0.0
+}
+
+/// Command-space mm per surface mm of a layer's Y substitution.
+fn replacement_scale(rm: &RotaryMappingSpec) -> f64 {
+    rm.gear_ratio * rm.mm_per_rotation / (rm.diameter * std::f64::consts::PI)
+}
+
+/// Ends of the chords that replace an arc move, when the layer's
+/// substitution scales Y by a factor other than one: a scaled arc is
+/// no longer circular, so the controller could not cut it as G2/G3.
+/// Splitting keeps the path on the cylinder and the lengths
+/// measurable. Returns `None` when the move is not an arc that needs
+/// splitting.
+fn arc_split_ends(
+    node: &OpNode,
+    start: Point3D,
+    rm: &RotaryMappingSpec,
+) -> Option<Vec<Point3D>> {
+    if !measures_surface(rm) || (replacement_scale(rm) - 1.0).abs() <= 1e-9 {
+        return None;
+    }
+    let OpCategory::Moving {
+        end,
+        cmd: MoveCmd::ArcTo(data),
+    } = &node.category
+    else {
+        return None;
+    };
+    let normal = if data.cw {
+        Point3D::new(0.0, 0.0, -1.0)
+    } else {
+        Point3D::new(0.0, 0.0, 1.0)
+    };
+    let center = Point3D::new(data.center.x, data.center.y, 0.0);
+    let mut buf: Vec<(Point3D, Point3D)> = Vec::new();
+    linearize_arc(*end, center, normal, start, ARC_SPLIT_SAG, &mut buf);
+    let ends: Vec<Point3D> = buf.into_iter().map(|(_, p)| p).collect();
+    if ends.is_empty() {
+        Some(vec![*end])
+    } else {
+        Some(ends)
+    }
+}
+
+/// A straight stand-in for one chord of a split arc, carrying the
+/// arc's state and extra axes so the per-move mapping sees them.
+fn split_line_node(arc: &OpNode, end: Point3D) -> OpNode {
+    let extra = arc.extra_axes().map(|ea| ea.to_vec());
+    let mut line = OpNode::line_to(end.x, end.y, end.z, extra);
+    if let Some(state) = arc.state() {
+        line.set_state(state.clone());
+    }
+    line
+}
+
+/// Measure, map and emit one move, returning its original endpoint.
+/// The caller tracks surface positions, so the pre-mapping endpoint
+/// is what must feed the next move's measurement.
+fn emit_mapped_move(
+    mut node: OpNode,
+    rm: &RotaryMappingSpec,
+    start: Point3D,
+    out: &mut Vec<OpNode>,
+    lengths: &mut Vec<f64>,
+) -> Point3D {
+    let surface = if measures_surface(rm) {
+        move_length(&node, start)
+    } else {
+        0.0
+    };
+    let original_end = node.end_point();
+    map_move_to_rotary(&mut node, rm, rotary_axis(rm));
+    lengths.push(surface);
+    out.push(node);
+    original_end
+}
+
+/// Length (mm) of a move in the XY plane from *start*, using the
+/// same measure as the time estimator.
+fn move_length(node: &OpNode, start: Point3D) -> f64 {
+    node.as_moving()
+        .map(|(end, cmd)| move_distance(cmd, start, *end))
+        .unwrap_or(0.0)
+}
+
+/// Surface-Y rotary mapping for one move: the endpoint's Y distance
+/// becomes degrees on the rotary extra axis, the endpoint Y becomes
+/// the cylinder-axis position (replaced axes zeroed) and auxiliary
+/// points follow.
+fn map_move_to_rotary(
+    node: &mut OpNode,
+    rm: &RotaryMappingSpec,
+    rotary_axis: Axis,
+) {
+    let mut ea_vec: Vec<(Axis, f64)> =
+        node.extra_axes().map(|ea| ea.to_vec()).unwrap_or_default();
+    {
+        let OpCategory::Moving { end, cmd } = &mut node.category else {
+            return;
+        };
+        let degrees =
+            mu_to_degrees(end.y, rm.diameter, rm.gear_ratio, rm.reverse);
+        ea_vec.retain(|(a, _)| *a != rotary_axis);
+        ea_vec.push((rotary_axis, degrees));
+
+        end.y = rm.axis_position_3d[1] + end.x * rm.cylinder_dir[1];
+
+        if let Some(ref replaced) = rm.replaced_axis {
+            zero_axis(end, replaced);
+        }
+
+        match cmd {
+            MoveCmd::BezierTo(data) => {
+                data.control1.y = mu_to_degrees(
+                    data.control1.y,
+                    rm.diameter,
+                    rm.gear_ratio,
+                    rm.reverse,
+                );
+                data.control2.y = mu_to_degrees(
+                    data.control2.y,
+                    rm.diameter,
+                    rm.gear_ratio,
+                    rm.reverse,
+                );
+            }
+            MoveCmd::QuadraticBezierTo { control } => {
+                control.y = mu_to_degrees(
+                    control.y,
+                    rm.diameter,
+                    rm.gear_ratio,
+                    rm.reverse,
+                );
+            }
+            MoveCmd::ArcTo(data) => {
+                data.center.y = mu_to_degrees(
+                    data.center.y,
+                    rm.diameter,
+                    rm.gear_ratio,
+                    rm.reverse,
+                );
+            }
+            _ => {}
+        }
+    }
+    if ea_vec.is_empty() {
+        node.clear_extra_axes();
+    } else {
+        node.set_extra_axes(Arc::from(ea_vec));
+    }
+}
+
+// ── Axis replacement helpers ──────────────────────────────────────────
+
+/// Degrees→mm substitution for one move: the replaced axis carries
+/// the scaled travel, the rotary extra axis is dropped and auxiliary
+/// points follow.
+fn replace_move_axes(
+    node: &mut OpNode,
+    rm: &RotaryMappingSpec,
+    rotary_axis: Axis,
+    degrees: f64,
+) {
+    let mut ea_vec: Vec<(Axis, f64)> =
+        node.extra_axes().map(|ea| ea.to_vec()).unwrap_or_default();
+    {
+        let OpCategory::Moving { end, cmd } = &mut node.category else {
+            return;
+        };
+        let scaled = degrees_to_mm(degrees, rm.mm_per_rotation, rm.reverse);
+        if let Some(ref replaced) = rm.replaced_axis {
+            set_axis_value(end, replaced, scaled);
+        }
+
+        ea_vec.retain(|(a, _)| *a != rotary_axis);
+
+        match cmd {
+            MoveCmd::BezierTo(data) => {
+                if let Some(ref replaced) = rm.replaced_axis {
+                    let v1 = degrees_to_mm(
+                        data.control1.y,
+                        rm.mm_per_rotation,
+                        rm.reverse,
+                    );
+                    let v2 = degrees_to_mm(
+                        data.control2.y,
+                        rm.mm_per_rotation,
+                        rm.reverse,
+                    );
+                    if replaced == "Y" {
+                        data.control1.y = v1;
+                        data.control2.y = v2;
+                    } else {
+                        set_axis_value(&mut data.control1, replaced, v1);
+                        set_axis_value(&mut data.control2, replaced, v2);
+                        data.control1.y = 0.0;
+                        data.control2.y = 0.0;
+                    }
+                }
+            }
+            MoveCmd::QuadraticBezierTo { control } => {
+                if let Some(ref replaced) = rm.replaced_axis {
+                    let v = degrees_to_mm(
+                        control.y,
+                        rm.mm_per_rotation,
+                        rm.reverse,
+                    );
+                    if replaced == "Y" {
+                        control.y = v;
+                    } else {
+                        set_axis_value(control, replaced, v);
+                        control.y = 0.0;
+                    }
+                }
+            }
+            MoveCmd::ArcTo(data) => {
+                if let Some(ref _replaced) = rm.replaced_axis {
+                    data.center.y = degrees_to_mm(
+                        data.center.y,
+                        rm.mm_per_rotation,
+                        rm.reverse,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    if ea_vec.is_empty() {
+        node.clear_extra_axes();
+    } else {
+        node.set_extra_axes(Arc::from(ea_vec));
+    }
+}
+
+/// Feed rate (mm/min) that makes a command-space move of
+/// `command_length` mm take as long as its `surface_length` mm
+/// cylinder counterpart would at `feed`: the modal feed scaled by
+/// the ratio of the two lengths, rounded and clamped to at least
+/// 1 mm/min. Returns `None` when no feed is active or either length
+/// is unusable (non-finite or degenerate).
+fn compensated_feed(
+    feed: Option<i32>,
+    surface_length: f64,
+    command_length: f64,
+) -> Option<i32> {
+    let feed = feed?;
+    if !surface_length.is_finite()
+        || !command_length.is_finite()
+        || surface_length <= EPSILON_COLLINEAR
+        || command_length <= EPSILON_COLLINEAR
+    {
+        return None;
+    }
+    let factor = command_length / surface_length;
+    if !factor.is_finite() || factor <= 0.0 {
+        return None;
+    }
+    Some(((feed as f64 * factor).round() as i32).max(1))
+}
+
+// ── Shared helpers ────────────────────────────────────────────────────
 
 /// Apply *specs* to *ops* in [`Transformer::phase`] order.
 ///
@@ -699,97 +850,5 @@ fn set_axis_value(end: &mut Point3D, axis: &str, value: f64) {
         // Python KinematicMapping.degrees_to_mm_pass behaviour
         // where _AXIS_TO_INDEX.get(non_xyz, 1) defaults to index 1 (Y).
         _ => end.y = value,
-    }
-}
-
-#[cfg(test)]
-mod rotary_feed_tests {
-    use super::MachineTransformCompute;
-    use crate::cnc::execution::specs::{
-        MachineTransformSpec, RotaryMappingSpec,
-    };
-    use crate::ops::container::Ops;
-    use crate::ops::types::{MarkerCmd, MoveCmd, OpCategory, OpNode, StateCmd};
-
-    fn test_spec() -> MachineTransformSpec {
-        MachineTransformSpec {
-            source_key: "test".to_string(),
-            linearize_curves: false,
-            world_to_machine: [
-                [1.0, 0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ],
-            default_wcs_offset: [0.0, 0.0, 0.0],
-            layer_wcs_offsets: vec![],
-            reverse_z: false,
-            rotary_mappings: vec![RotaryMappingSpec {
-                layer_uid: "layer".to_string(),
-                diameter: 40.0,
-                gear_ratio: 1.0,
-                reverse: false,
-                axis_position_3d: [0.0, 0.0, 0.0],
-                cylinder_dir: [1.0, 0.0, 0.0],
-                rotary_axis: "Y".to_string(),
-                replaced_axis: Some("Y".to_string()),
-                mm_per_rotation: 40.0,
-            }],
-            default_transformers: vec![],
-            layer_transformers: vec![],
-        }
-    }
-
-    #[test]
-    fn replacement_feed_scales_with_rotary_surface_distance() {
-        let mut ops = Ops::new();
-        {
-            let cmds = ops.cmds_mut();
-            cmds.push(OpNode {
-                category: OpCategory::Marker(MarkerCmd::LayerStart(
-                    "layer".into(),
-                )),
-                state: None,
-                extra_axes: None,
-            });
-            cmds.push(OpNode::set_feed_rate(1000));
-            cmds.push(OpNode::move_to(0.0, 0.0, 0.0, None));
-            cmds.push(OpNode::line_to(0.0, 10.0, 0.0, None));
-            cmds.push(OpNode {
-                category: OpCategory::Marker(MarkerCmd::LayerEnd(
-                    "layer".into(),
-                )),
-                state: None,
-                extra_axes: None,
-            });
-        }
-
-        let compute = MachineTransformCompute { spec: test_spec() };
-        let surface_lengths = compute.apply_rotary_mapping(&mut ops);
-        compute.apply_axis_replacement(&mut ops, &surface_lengths);
-
-        let feeds: Vec<i32> = ops
-            .commands
-            .iter()
-            .filter_map(|node| match &node.category {
-                OpCategory::State(StateCmd::SetFeedRate(feed)) => Some(*feed),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(feeds, vec![1000, 318, 1000]);
-
-        let line_y = ops
-            .commands
-            .iter()
-            .find_map(|node| match &node.category {
-                OpCategory::Moving {
-                    end,
-                    cmd: MoveCmd::LineTo,
-                } => Some(end.y),
-                _ => None,
-            })
-            .expect("line move");
-        let expected_y = 10.0 * 40.0 / (std::f64::consts::PI * 40.0);
-        assert!((line_y - expected_y).abs() < 1e-6);
     }
 }

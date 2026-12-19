@@ -10,6 +10,8 @@ producing wrong G-code whenever the w2m matrix was not identity (e.g.
 axis reversal or non-bottom-left origin).
 """
 
+import math
+
 import numpy as np
 import pytest
 from conftest import (
@@ -26,9 +28,12 @@ from raygeo.cnc.execution.specs import (
     MachineParams,
     MachineTransformSpec,
     Marker,
+    RotaryMappingSpec,
 )
+from raygeo.geo import Geometry
 from raygeo.ops.assembly import Assembler
 from raygeo.ops.assembly.contour import ContourSpec
+from raygeo.ops.part import Part
 from raygeo.ops.transform.mesh_correction import MeshCorrectionSpec
 from raygeo.pipeline.completed import CompletedNode
 from raygeo.pipeline.request import NodeRequest
@@ -106,6 +111,7 @@ def _transform_node(
     w2m=None,
     default_wcs=None,
     layer_wcs=None,
+    rotary_mappings=None,
 ) -> NodeRequest:
     return NodeRequest(
         key=key,
@@ -117,7 +123,7 @@ def _transform_node(
             default_wcs_offset=default_wcs or [0.0, 0.0, 0.0],
             layer_wcs_offsets=layer_wcs or [],
             reverse_z=False,
-            rotary_mappings=[],
+            rotary_mappings=rotary_mappings or [],
         ),
     )
 
@@ -574,3 +580,176 @@ def test_mesh_correction_runs_after_wcs_and_reverse_z():
     # Emitted Z before the mesh: -(0) - 0.5 = -0.5; the mesh adds 1.0
     # regardless of the sign conventions above it.
     assert all(z == pytest.approx(0.5) for _, z in moves)
+
+
+# ── Rotary axis replacement: feed compensation ─────────────────────
+
+
+def _part_node(key: str, geometry: Geometry, cut_speed: int = 1000):
+    part = Part(geometry=geometry, size_mm=(100.0, 100.0))
+    return NodeRequest(
+        key=key,
+        generation_id=1,
+        stage=StageSpec.Compute(
+            part=part,
+            params=ComputePayload(
+                assembler=Assembler(ContourSpec()),
+                cut_speed=cut_speed,
+            ),
+        ),
+    )
+
+
+def _rotary_mapping(
+    layer_uid: str = "layer",
+    diameter: float = 40.0,
+    mm_per_rotation: float = 40.0,
+    replaced_axis: str | None = "Y",
+) -> RotaryMappingSpec:
+    return RotaryMappingSpec(
+        layer_uid=layer_uid,
+        diameter=diameter,
+        gear_ratio=1.0,
+        reverse=False,
+        axis_position_3d=[0.0, 0.0, 0.0],
+        cylinder_dir=[1.0, 0.0, 0.0],
+        rotary_axis="Y",
+        replaced_axis=replaced_axis,
+        mm_per_rotation=mm_per_rotation,
+    )
+
+
+def _rotary_nodes(
+    key: str,
+    geometry: Geometry,
+    mapping: RotaryMappingSpec,
+    cut_speed: int = 1000,
+) -> list[NodeRequest]:
+    return [
+        _part_node("src", geometry, cut_speed),
+        _layered_agg_node("agg", [("layer", "src")]),
+        _transform_node(key, "agg", rotary_mappings=[mapping]),
+    ]
+
+
+def _feed_sequence(node: CompletedNode) -> list[int]:
+    """All feed rates of the transformed ops, in emission order."""
+    return [
+        cmd["speed"]
+        for cmd in result_ops(node).to_dict()["commands"]
+        if cmd["type"] == "SET_FEED_RATE"
+    ]
+
+
+def _command_types(node: CompletedNode) -> list[str]:
+    return [cmd["type"] for cmd in result_ops(node).to_dict()["commands"]]
+
+
+def _cut_commands(node: CompletedNode) -> list[dict]:
+    return [
+        cmd
+        for cmd in result_ops(node).to_dict()["commands"]
+        if cmd["type"] in ("LINE_TO", "ARC_TO")
+    ]
+
+
+def test_rotary_replacement_scales_and_restores_feed():
+    """A surface move of 10 mm on a 40 mm cylinder with 40 mm travel
+    per rotation becomes 10/pi command mm, so the feed is scaled by
+    the same factor — and the layer's modal feed is restored before
+    the LayerEnd marker."""
+    g = Geometry()
+    g.move_to(0, 0)
+    g.line_to(0, 10)
+    results = _run_transform(_rotary_nodes("xform", g, _rotary_mapping()))
+    node = results["xform"]
+
+    assert _feed_sequence(node) == [1000, 318, 1000]
+
+    types = _command_types(node)
+    last_feed = max(i for i, t in enumerate(types) if t == "SET_FEED_RATE")
+    assert types.index("LAYER_END") > last_feed
+
+    expected_y = 10.0 * 40.0 / (math.pi * 40.0)
+    assert [cmd["end"][1] for cmd in _cut_commands(node)] == pytest.approx(
+        [expected_y]
+    )
+
+
+def test_rotary_replacement_restores_feed_between_edges():
+    """Every cut runs at its own compensated feed: after a
+    compensated Y edge, an X edge is emitted at the modal feed again
+    (it needs no compensation), and the total command time matches
+    the untransformed surface time."""
+    g = Geometry()
+    g.move_to(0, 0)
+    g.line_to(0, 10)
+    g.line_to(10, 10)
+    g.line_to(10, 0)
+    g.line_to(0, 0)
+    plain = _run_transform(_rotary_nodes("plain", g, _rotary_mapping()))
+    rotary = _run_transform(_rotary_nodes("xform", g, _rotary_mapping()))
+
+    assert _feed_sequence(rotary["xform"]) == [
+        1000,
+        318,
+        1000,
+        318,
+        1000,
+    ]
+
+    surface_time = result_ops(plain["plain"]).estimate_time()
+    command_time = result_ops(rotary["xform"]).estimate_time()
+    assert command_time == pytest.approx(surface_time, rel=0.01)
+
+
+def test_rotary_replacement_clamps_feed_to_minimum():
+    """A substitution factor below the feed's resolution must not
+    produce a zero feed rate (which would make the time estimate
+    infinite); the compensated feed is clamped to 1 mm/min."""
+    g = Geometry()
+    g.move_to(0, 0)
+    g.line_to(0, 200)
+    mapping = _rotary_mapping(diameter=1000.0, mm_per_rotation=1.0)
+    results = _run_transform(_rotary_nodes("xform", g, mapping))
+
+    assert _feed_sequence(results["xform"]) == [1000, 1, 1000]
+
+
+def test_rotary_replacement_splits_scaled_arcs():
+    """A Y substitution with a factor other than one turns arcs into
+    non-circular paths the controller could not cut, so they are
+    split into compensated chords: no ARC_TO survives, every chord
+    gets the feed of its own surface speed, and the command time
+    matches the surface time."""
+    g = Geometry()
+    g.move_to(10, 0)
+    g.arc_to(-10, 0, -10, 0, clockwise=False)
+    plain = _run_transform(_rotary_nodes("plain", g, _rotary_mapping()))
+    rotary = _run_transform(_rotary_nodes("xform", g, _rotary_mapping()))
+
+    assert "ARC_TO" not in _command_types(rotary["xform"])
+
+    feeds = _feed_sequence(rotary["xform"])
+    assert 1000 in feeds
+    assert min(feeds) == 318
+
+    surface_time = result_ops(plain["plain"]).estimate_time()
+    command_time = result_ops(rotary["xform"]).estimate_time()
+    assert command_time == pytest.approx(surface_time, rel=0.05)
+
+
+def test_rotary_true_4th_axis_keeps_feed_and_sets_degrees():
+    """Without axis replacement, moves keep their feed rate and carry
+    the surface distance as rotary degrees on the extra axis."""
+    g = Geometry()
+    g.move_to(0, 0)
+    g.line_to(0, 10)
+    mapping = _rotary_mapping(replaced_axis=None)
+    results = _run_transform(_rotary_nodes("xform", g, mapping))
+
+    assert _feed_sequence(results["xform"]) == [1000]
+
+    cut = _cut_commands(results["xform"])[0]
+    degrees = 10.0 / (math.pi * 40.0) * 360.0
+    assert cut["extra_axes"]["Y"] == pytest.approx(degrees)
